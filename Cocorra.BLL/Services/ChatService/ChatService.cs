@@ -1,3 +1,4 @@
+using Cocorra.DAL.Enums;
 using Cocorra.BLL.Services.NotificationService;
 using Cocorra.DAL.DTOS.ChatDto;
 using Cocorra.DAL.Models;
@@ -20,6 +21,7 @@ namespace Cocorra.BLL.Services.ChatService
     public class ChatService : ResponseHandler, IChatService
     {
         private const int MaxContentLength = 1000;
+        public const string DeletedReceiverMessage = "This user is no longer available.";
 
         private readonly IUserBlockRepository _blockRepo;
         private readonly IMessageRepository _messageRepo;
@@ -79,6 +81,10 @@ namespace Cocorra.BLL.Services.ChatService
             if (await _blockRepo.IsBlockedAsync(senderId, receiverId))
                 return BadRequest<MessageDto>("You cannot send a message due to a block.");
 
+            var receiverAccount = await _userManager.FindByIdAsync(receiverId.ToString());
+            if (receiverAccount?.Status == UserStatus.Deleted)
+                return BadRequest<MessageDto>(DeletedReceiverMessage);
+
             // AN-030: checked BEFORE the insert, using the repository method that already
             // exists, so no new query shape is introduced for analytics alone.
             var isFirstMessageToRecipient =
@@ -115,15 +121,14 @@ namespace Cocorra.BLL.Services.ChatService
                 var sender = await _userManager.FindByIdAsync(senderId.ToString());
                 string senderName = sender != null ? $"{sender.FirstName} {sender.LastName}" : "New Message";
                 
-                var receiver = await _userManager.FindByIdAsync(receiverId.ToString());
-                if (!string.IsNullOrEmpty(receiver?.FcmToken))
+                if (!string.IsNullOrEmpty(receiverAccount?.FcmToken))
                 {
                     var data = new Dictionary<string, string> { { "type", "chat" }, { "senderId", senderId.ToString() } };
 
                     // Not `content`: when the app is closed the OS tray prints the body
                     // verbatim, so it has to be prose. See MessagePreview.
                     await _pushService.SendPushNotificationAsync(
-                        receiver.FcmToken, senderName, MessagePreview.ForNotificationBody(content), data);
+                        receiverAccount.FcmToken, senderName, MessagePreview.ForNotificationBody(content), data);
                 }
             }
             catch (Exception ex)

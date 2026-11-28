@@ -10,7 +10,6 @@ using Cocorra.BLL.Services.BlockedDevicesService;
 using Cocorra.BLL.Services.Email;
 using Cocorra.BLL.Services.EventTracking;
 using Cocorra.BLL.Services.OTPService;
-using Cocorra.BLL.Services.RoomService;
 using Cocorra.BLL.Services.Upload;
 using Cocorra.DAL.Data;
 using Cocorra.DAL.DTOS.Auth;
@@ -37,7 +36,6 @@ public class AuthServicesOtpSecurityTests : IDisposable
     private readonly Mock<IUploadImage> _uploadImageMock = new();
     private readonly Mock<IRoomRepository> _roomRepoMock = new();
     private readonly Mock<IEventTracker> _eventTrackerMock = new();
-    private readonly Mock<IRoomService> _roomServiceMock = new();
     private readonly Mock<IBlockedDevicesService> _blockedDevicesServiceMock = new();
     private readonly IOtpAttemptLimiter _otpAttemptLimiter = new OtpAttemptLimiter(new MemoryCache(new MemoryCacheOptions()));
     private const string TestOtpHmacKey = "test-only-otp-hmac-key-at-least-32-chars";
@@ -99,7 +97,6 @@ public class AuthServicesOtpSecurityTests : IDisposable
             db,
             _roomRepoMock.Object,
             _eventTrackerMock.Object,
-            _roomServiceMock.Object,
             _blockedDevicesServiceMock.Object,
             _otpAttemptLimiter,
             _otpCodes

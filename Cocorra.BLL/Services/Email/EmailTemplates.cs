@@ -1,3 +1,6 @@
+using System;
+using System.Globalization;
+using Cocorra.DAL.Time;
 using System.Net;
 using System.Text;
 
@@ -103,6 +106,29 @@ namespace Cocorra.BLL.Services.Email
                     Paragraph("قمنا بمراجعة عينة التحقق الصوتي الخاصة بك، ولكن للأسف لم نتمكن من اعتمادها. قد يرجع ذلك إلى جودة الصوت، أو وجود ضوضاء في الخلفية، أو عدم وضوح التسجيل.") +
                     Paragraph("<strong>يرجى فتح التطبيق وإرسال عينة صوتية جديدة</strong> لنتمكن من إتمام عملية التوثيق وتفعيل حسابك.") +
                     Footer(Signoff));
+
+        /// <summary>
+        /// Sent once an account has been permanently deleted, to the address it had before the
+        /// deletion. <paramref name="deletedAtUtc"/> is shown in Cairo time, labelled as such.
+        /// </summary>
+        public static string AccountDeleted(string userName, string email, DateTime deletedAtUtc, string logoUrl)
+        {
+            var cairo = CairoTime.ToLocal(DateTime.SpecifyKind(deletedAtUtc, DateTimeKind.Utc));
+            var timestamp = cairo.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+
+            return Layout(
+                title: "تم حذف حسابك",
+                preheader: "تم حذف حسابك في كوكورا نهائياً (Your Cocorra account was deleted)",
+                logoUrl: logoUrl,
+                body:
+                    Greeting($"مرحباً {Encode(userName)}،") +
+                    EmailPill(email) +
+                    Paragraph("تم حذف حسابك في كوكورا نهائياً، وتمت إزالة بياناتك الشخصية وتسجيل الخروج من جميع أجهزتك.") +
+                    Paragraph($"<span dir=\"ltr\">{Encode(timestamp)}</span> (توقيت القاهرة)") +
+                    Paragraph("Your Cocorra account has been permanently deleted. Your personal data was removed and you were signed out of every device.") +
+                    Paragraph("<strong>إذا لم تقم بهذا الإجراء</strong>، يرجى التواصل مع فريق الدعم فوراً بالرد على هذا البريد.<br>If this wasn't you, contact Cocorra support right away by replying to this email.") +
+                    Footer(Signoff));
+        }
 
         // ── Shared layout ───────────────────────────────────────────────────
 

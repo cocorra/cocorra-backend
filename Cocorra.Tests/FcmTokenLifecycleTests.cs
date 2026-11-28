@@ -7,7 +7,6 @@ using Cocorra.BLL.Services.Email;
 using Cocorra.BLL.Services.EventTracking;
 using Cocorra.BLL.Services.NotificationService;
 using Cocorra.BLL.Services.OTPService;
-using Cocorra.BLL.Services.RoomService;
 using Cocorra.BLL.Services.Upload;
 using Cocorra.DAL.Data;
 using Cocorra.DAL.DTOS.AdminDto;
@@ -65,7 +64,6 @@ public class FcmTokenLifecycleTests
             null!,
             new Mock<IRoomRepository>().Object,
             new Mock<IEventTracker>().Object,
-            new Mock<IRoomService>().Object,
             new Mock<IBlockedDevicesService>().Object,
             new Mock<IOtpAttemptLimiter>().Object,
             new Mock<IOtpCodeService>().Object
@@ -108,7 +106,6 @@ public class FcmTokenLifecycleTests
             null!,
             new Mock<IRoomRepository>().Object,
             new Mock<IEventTracker>().Object,
-            new Mock<IRoomService>().Object,
             new Mock<IBlockedDevicesService>().Object,
             new Mock<IOtpAttemptLimiter>().Object,
             new Mock<IOtpCodeService>().Object

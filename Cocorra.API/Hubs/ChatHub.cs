@@ -6,7 +6,7 @@ using System.Security.Claims;
 namespace Cocorra.API.Hubs
 {
     [Authorize]
-    public class ChatHub : Hub
+    public class ChatHub : UserTrackingHub
     {
         private readonly IChatService _chatService;
         private readonly IDirectMessageNotifier _dmNotifier;

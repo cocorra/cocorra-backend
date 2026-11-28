@@ -1,3 +1,4 @@
+using Cocorra.BLL.Services.AccountDeletion;
 using System.Security.Claims;
 using Cocorra.API.Controllers;
 using Cocorra.BLL.Base;
@@ -16,10 +17,11 @@ public class AuthenticationControllerTests
 {
     private readonly Mock<IAuthServices> _authServiceMock = new();
     private readonly Mock<IOTPService> _otpServiceMock = new();
+    private readonly Mock<IAccountDeletionService> _accountDeletionMock = new();
 
     private AuthenticationController CreateController(Guid? userId = null, string? email = null)
     {
-        var controller = new AuthenticationController(_authServiceMock.Object, _otpServiceMock.Object);
+        var controller = new AuthenticationController(_authServiceMock.Object, _otpServiceMock.Object, _accountDeletionMock.Object);
 
         var claims = new List<Claim>();
         if (userId.HasValue)
@@ -247,13 +249,73 @@ public class AuthenticationControllerTests
             Data = "Account deleted"
         };
 
-        _authServiceMock.Setup(s => s.DeleteAccountAsync(userId)).ReturnsAsync(serviceResponse);
+        _accountDeletionMock.Setup(s => s.DeleteOwnAccountAsync(userId)).ReturnsAsync(serviceResponse);
 
         var controller = CreateController(userId);
         var result = await controller.DeleteAccount();
 
         var obj = Assert.IsType<ObjectResult>(result);
         Assert.Equal(200, obj.StatusCode);
+    }
+
+    [Theory]
+    [InlineData(System.Net.HttpStatusCode.Forbidden)]
+    [InlineData(System.Net.HttpStatusCode.Conflict)]
+    [InlineData(System.Net.HttpStatusCode.BadRequest)]
+    public async Task DeleteAccount_Failure_StatusReachesTheAppSoItDoesNotLogOutOnAFailedDelete(System.Net.HttpStatusCode status)
+    {
+        var userId = Guid.NewGuid();
+        _accountDeletionMock.Setup(s => s.DeleteOwnAccountAsync(userId))
+            .ReturnsAsync(new Response<string> { Succeeded = false, StatusCode = status, Message = "no" });
+
+        var result = await CreateController(userId).DeleteAccount();
+
+        Assert.Equal((int)status, Assert.IsType<ObjectResult>(result).StatusCode);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("not-a-guid")]
+    public async Task DeleteAccount_NoUsableUserIdClaim_UnauthorizedAndNothingDeleted(string? subject)
+    {
+        var controller = CreateController();
+        if (subject != null)
+            controller.ControllerContext.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity(
+                new[] { new Claim(ClaimTypes.NameIdentifier, subject) }, "TestAuth"));
+
+        var result = await controller.DeleteAccount();
+
+        Assert.IsType<UnauthorizedResult>(result);
+        _accountDeletionMock.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData(System.Net.HttpStatusCode.OK)]
+    [InlineData(System.Net.HttpStatusCode.BadRequest)]
+    [InlineData(System.Net.HttpStatusCode.Forbidden)]
+    public async Task DeleteAccountWithCredentials_PassesCredentialsAndStatusThrough(System.Net.HttpStatusCode status)
+    {
+        _accountDeletionMock.Setup(s => s.DeleteWithCredentialsAsync("web@cocorra.test", "Password123!"))
+            .ReturnsAsync(new Response<string> { Succeeded = status == System.Net.HttpStatusCode.OK, StatusCode = status });
+
+        var result = await CreateController().DeleteAccountWithCredentials(
+            new LoginDto { Email = "web@cocorra.test", Password = "Password123!" });
+
+        Assert.Equal((int)status, Assert.IsType<ObjectResult>(result).StatusCode);
+        _accountDeletionMock.Verify(s => s.DeleteWithCredentialsAsync("web@cocorra.test", "Password123!"), Times.Once);
+        _accountDeletionMock.Verify(s => s.DeleteOwnAccountAsync(It.IsAny<Guid>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task DeleteAccountWithCredentials_InvalidModel_ServiceNeverCalled()
+    {
+        var controller = CreateController();
+        controller.ModelState.AddModelError("Password", "Required");
+
+        var result = await controller.DeleteAccountWithCredentials(new LoginDto { Email = "web@cocorra.test" });
+
+        Assert.IsType<BadRequestObjectResult>(result);
+        _accountDeletionMock.VerifyNoOtherCalls();
     }
 
     [Fact]

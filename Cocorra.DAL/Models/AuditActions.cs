@@ -12,6 +12,7 @@ namespace Cocorra.DAL.Models
         public const string UserDeviceAndEmailBlocked = "User.DeviceAndEmailBlocked";
         public const string UserRolesChanged = "User.RolesChanged";
         public const string UserCreatedWithRole = "User.CreatedWithRole";
+        public const string UserAccountDeleted = "User.AccountDeleted";
         public const string NotificationBroadcastSent = "Notification.BroadcastSent";
         public const string RoleDisplayNameChanged = "Role.DisplayNameChanged";
         // A presigned URL to a private file was handed to a staff member. Details list each file.
@@ -63,6 +64,7 @@ namespace Cocorra.DAL.Models
             UserDeviceAndEmailBlocked,
             UserRolesChanged,
             UserCreatedWithRole,
+            UserAccountDeleted,
             NotificationBroadcastSent,
             RoleDisplayNameChanged,
             VoiceUrlIssued,
