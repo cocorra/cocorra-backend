@@ -41,6 +41,8 @@ namespace Cocorra.DAL.Data
                 e.OwnsOne(x => x.Settings, ConfigureSettings);
                 e.Navigation(x => x.Settings).IsRequired();
                 e.HasIndex(x => new { x.IsEnabled, x.NextSpawnAt });
+                ConfigureSoftDelete(e);
+                e.HasQueryFilter(x => !x.IsDeleted);
             });
 
             builder.Entity<TextRoomGlobalSettings>(e =>
@@ -66,6 +68,8 @@ namespace Cocorra.DAL.Data
                 e.HasIndex(x => new { x.TextRoomId, x.Id });
                 e.HasIndex(x => new { x.IsReported, x.CreatedAt });
                 e.HasIndex(x => x.SenderId);
+                // No global filter: report context must still read deleted messages to flag them.
+                ConfigureSoftDelete(e);
             });
 
             builder.Entity<WordDictionaryEntry>(e =>
@@ -73,8 +77,13 @@ namespace Cocorra.DAL.Data
                 e.Property(x => x.Term).HasMaxLength(100).IsRequired();
                 e.Property(x => x.NormalizedTerm).HasMaxLength(100).IsRequired();
                 e.Property(x => x.Notes).HasMaxLength(200);
-                e.HasIndex(x => new { x.NormalizedTerm, x.MatchType }).IsUnique();
+                // Binned rows are excluded so a term can be re-created while its old copy is in the bin.
+                e.HasIndex(x => new { x.NormalizedTerm, x.MatchType })
+                    .IsUnique()
+                    .HasFilter("[IsDeleted] = 0");
                 e.HasIndex(x => x.IsActive);
+                ConfigureSoftDelete(e);
+                e.HasQueryFilter(x => !x.IsDeleted);
             });
 
             builder.Entity<ReportMessageContextEntry>(e =>
@@ -101,6 +110,12 @@ namespace Cocorra.DAL.Data
                     .IsUnique()
                     .HasFilter("[ReportedTextRoomMessageId] IS NOT NULL");
             });
+        }
+
+        private static void ConfigureSoftDelete<T>(EntityTypeBuilder<T> e) where T : class, ISoftDeletable
+        {
+            e.Property(x => x.DeleteReason).HasMaxLength(1000);
+            e.HasIndex(x => new { x.IsDeleted, x.DeletedAt });
         }
 
         private static void ConfigureTopicPool(PropertyBuilder<List<TextRoomTopic>> property)

@@ -93,6 +93,11 @@ public class AuthorizationPolicyTests : IDisposable
         { typeof(AdminLogsController), nameof(AdminLogsController.GetSystemLogs), new[] { AuthPolicies.AdminOnly } },
         { typeof(AdminLogsController), nameof(AdminLogsController.GetAuditLogs), new[] { AuthPolicies.AdminOnly } },
 
+        { typeof(RecycleBinController), nameof(RecycleBinController.GetList), new[] { AuthPolicies.AdminOnly } },
+        { typeof(RecycleBinController), nameof(RecycleBinController.GetSummary), new[] { AuthPolicies.AdminOnly } },
+        { typeof(RecycleBinController), nameof(RecycleBinController.Restore), new[] { AuthPolicies.AdminOnly } },
+        { typeof(RecycleBinController), nameof(RecycleBinController.Purge), new[] { AuthPolicies.AdminOnly } },
+
         { typeof(AnalyticsController), nameof(AnalyticsController.GetPlatformSummary), new[] { AuthPolicies.AdminOnly } },
         { typeof(AnalyticsController), nameof(AnalyticsController.GetPlatformHealth), new[] { AuthPolicies.AdminOnly } },
         { typeof(AnalyticsController), nameof(AnalyticsController.GetDecisionCenter), new[] { AuthPolicies.AdminOnly } },

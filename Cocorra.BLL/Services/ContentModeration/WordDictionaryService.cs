@@ -137,7 +137,9 @@ namespace Cocorra.BLL.Services.ContentModeration
             if (entry is null)
                 return NotFound<string>("Dictionary entry not found.");
 
-            _db.WordDictionaryEntries.Remove(entry);
+            entry.IsDeleted = true;
+            entry.DeletedAt = _time.GetUtcNow().UtcDateTime;
+            entry.DeletedById = actor.UserId;
             await _db.SaveChangesAsync();
 
             _wordFilter.InvalidateCache();

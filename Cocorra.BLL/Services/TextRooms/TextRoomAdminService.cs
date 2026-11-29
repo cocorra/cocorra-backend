@@ -301,7 +301,9 @@ namespace Cocorra.BLL.Services.TextRooms
                 return NotFound<string>("Text room schedule not found.");
 
             var fromState = schedule.IsEnabled ? "Enabled" : "Disabled";
-            _db.TextRoomSchedules.Remove(schedule);
+            schedule.IsDeleted = true;
+            schedule.DeletedAt = _time.GetUtcNow().UtcDateTime;
+            schedule.DeletedById = actor.UserId;
             await _db.SaveChangesAsync();
 
             await RecordScheduleAuditAsync(schedule, fromState, toState: "Deleted", actor);

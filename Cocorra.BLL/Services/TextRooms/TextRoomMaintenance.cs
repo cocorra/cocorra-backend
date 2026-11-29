@@ -144,7 +144,7 @@ namespace Cocorra.BLL.Services.TextRooms
             var now = _time.GetUtcNow().UtcDateTime;
             var roomsWithMessages = await _db.TextRooms
                 .AsNoTracking()
-                .Where(r => _db.TextRoomMessages.Any(m => m.TextRoomId == r.Id && !m.IsReported))
+                .Where(r => _db.TextRoomMessages.Any(m => m.TextRoomId == r.Id && !m.IsReported && !m.IsDeleted))
                 .Select(r => new { r.Id, r.Settings.MessageRetentionHours })
                 .ToListAsync(ct);
 
@@ -307,7 +307,8 @@ namespace Cocorra.BLL.Services.TextRooms
                 // Two-step batched delete works identically on SQL Server and SQLite (SQLite rejects DELETE ... LIMIT).
                 var batchIds = await _db.TextRoomMessages
                     .AsNoTracking()
-                    .Where(m => m.TextRoomId == roomId && !m.IsReported && m.CreatedAt < cutoff)
+                    // Deleted messages wait in the Recycle Bin until an Admin purges them.
+                    .Where(m => m.TextRoomId == roomId && !m.IsReported && !m.IsDeleted && m.CreatedAt < cutoff)
                     .OrderBy(m => m.Id)
                     .Select(m => m.Id)
                     .Take(PurgeBatchSize)
@@ -317,7 +318,7 @@ namespace Cocorra.BLL.Services.TextRooms
                     break;
 
                 var deleted = await _db.TextRoomMessages
-                    .Where(m => batchIds.Contains(m.Id) && !m.IsReported)
+                    .Where(m => batchIds.Contains(m.Id) && !m.IsReported && !m.IsDeleted)
                     .ExecuteDeleteAsync(ct);
 
                 deletedForRoom += deleted;

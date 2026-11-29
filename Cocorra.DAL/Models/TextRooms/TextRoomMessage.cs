@@ -6,7 +6,7 @@ namespace Cocorra.DAL.Models
     /// Identity <see cref="Id"/> rather than a Guid: it is the chronological order within a room,
     /// which is what the ±N report context window is cut on.
     /// </summary>
-    public class TextRoomMessage
+    public class TextRoomMessage : ISoftDeletable
     {
         public long Id { get; set; }
 
@@ -32,5 +32,7 @@ namespace Cocorra.DAL.Models
         public DateTime? DeletedAt { get; set; }
 
         public Guid? DeletedById { get; set; }
+
+        public string? DeleteReason { get; set; }
     }
 }

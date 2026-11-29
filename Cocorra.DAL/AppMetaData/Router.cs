@@ -202,5 +202,14 @@ namespace Cocorra.DAL.AppMetaData
             public const string Bulk = Prefix + "/Bulk";                               // POST
             public const string Test = Prefix + "/Test";                               // POST {text}
         }
+
+        public static class RecycleBinRouting
+        {
+            public const string Prefix = Rule + "Admin/RecycleBin";
+            public const string List = Prefix;                                         // GET ?type=&search=&pageNumber=&pageSize=
+            public const string Summary = Prefix + "/Summary";                         // GET
+            public const string Restore = Prefix + "/{type}/{id}/Restore";             // POST
+            public const string Purge = Prefix + "/{type}/{id}/Purge";                 // POST {reason}
+        }
 }
 }

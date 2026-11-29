@@ -58,6 +58,10 @@ namespace Cocorra.DAL.Models
         // A staff member opened the ±N transcript attached to a report.
         public const string ReportContextViewed = "Report.ContextViewed";
 
+        // EntityType/EntityId name the item; Details keep its title, since a purged row is gone.
+        public const string RecycleBinRestored = "RecycleBin.Restored";
+        public const string RecycleBinPurged = "RecycleBin.Purged";
+
         public static readonly IReadOnlySet<string> All = new HashSet<string>
         {
             UserStatusChanged,
@@ -96,7 +100,9 @@ namespace Cocorra.DAL.Models
             TextRoomUserMuted,
             TextRoomUserKicked,
             WordDictionaryChanged,
-            ReportContextViewed
+            ReportContextViewed,
+            RecycleBinRestored,
+            RecycleBinPurged
         };
     }
 

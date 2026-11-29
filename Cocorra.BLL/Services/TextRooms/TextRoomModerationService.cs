@@ -55,6 +55,7 @@ namespace Cocorra.BLL.Services.TextRooms
             message.IsDeleted = true;
             message.DeletedAt = _time.GetUtcNow().UtcDateTime;
             message.DeletedById = actor.UserId;
+            message.DeleteReason = trimmedReason;
             await _db.SaveChangesAsync();
 
             await RecordSanctionAuditAsync(new SanctionAuditRecord(
