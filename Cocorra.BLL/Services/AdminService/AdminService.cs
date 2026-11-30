@@ -30,6 +30,7 @@ namespace Cocorra.BLL.Services.AdminService
         private const string ReRecordBody = "نعتذر منك، نحتاج منك إعادة تسجيل المقطع الصوتي الخاص بك بوضوح أكبر.";
         private const int MaxBulkStatusBatch = 200;
         private const string UserNotFoundMessage = "User not found";
+        private const string AccountDeletedMessage = "User account has already been deleted.";
 
         private readonly UserManager<ApplicationUser> _userManager;
         private readonly IUploadVoice _uploadVoice;
@@ -93,8 +94,11 @@ namespace Cocorra.BLL.Services.AdminService
                 return StatusChangeResponse.From(BadRequest<string>("You cannot change your own status."));
 
             var user = await _userManager.FindByIdAsync(userId.ToString());
-            if (user == null || user.Status == UserStatus.Deleted)
+            if (user == null)
                 return StatusChangeResponse.From(NotFound<string>(UserNotFoundMessage));
+
+            if (user.Status == UserStatus.Deleted)
+                return StatusChangeResponse.From(Conflict<string>(AccountDeletedMessage));
 
             var targetRoles = (await _userManager.GetRolesAsync(user)) ?? Array.Empty<string>();
             var guardError = ValidateStatusChangePermission(user, targetRoles, newStatus, callerIsAdmin);
@@ -154,6 +158,9 @@ namespace Cocorra.BLL.Services.AdminService
 
                 if (user.Status is UserStatus.Pending or UserStatus.ReRecord)
                     return StatusChangeResponse.From(Forbidden<string>("Moderators cannot change the status of accounts in voice verification."));
+
+                if (user.Status == UserStatus.Rejected)
+                    return StatusChangeResponse.From(Forbidden<string>("Only an Admin can change the status of a rejected account."));
 
                 if (newStatus is not (UserStatus.Active or UserStatus.Banned))
                     return StatusChangeResponse.From(Forbidden<string>("Moderators can only set user status to Active or Banned."));
@@ -641,6 +648,9 @@ namespace Cocorra.BLL.Services.AdminService
             var user = await _userManager.FindByEmailAsync(model.Email);
             if (user == null)
                 return NotFound<BlockDeviceAndEmailResultDto>("User not found with the provided email.");
+
+            if (user.Status == UserStatus.Deleted)
+                return Conflict<BlockDeviceAndEmailResultDto>(AccountDeletedMessage);
 
             if (await _userManager.IsInRoleAsync(user, AppRoles.Admin))
                 return BadRequest<BlockDeviceAndEmailResultDto>("Cannot perform actions on an Admin account.");

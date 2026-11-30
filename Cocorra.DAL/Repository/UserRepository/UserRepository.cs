@@ -40,11 +40,11 @@ namespace Cocorra.DAL.Repository.UserRepository
             if (!string.IsNullOrEmpty(search))
             {
                 // Moderators receive null emails, so restrict their search to names to prevent an email-lookup oracle.
+                // Matching "First Last" also covers first-only and last-only searches.
                 query = excludeAdmins
-                    ? query.Where(u => u.FirstName!.Contains(search) || u.LastName!.Contains(search))
+                    ? query.Where(u => (u.FirstName + " " + u.LastName).Contains(search))
                     : query.Where(u => u.Email!.Contains(search) ||
-                                       u.FirstName!.Contains(search) ||
-                                       u.LastName!.Contains(search));
+                                       (u.FirstName + " " + u.LastName).Contains(search));
             }
 
             var totalCount = await query.CountAsync();

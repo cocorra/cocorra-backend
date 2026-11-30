@@ -11,6 +11,7 @@ using Cocorra.BLL.Services.EventTracking;
 using Cocorra.BLL.Services.NotificationService;
 using Cocorra.BLL.Services.Upload;
 using Cocorra.DAL.Data;
+using Cocorra.DAL.DTOS.AdminDto;
 using Cocorra.DAL.Enums;
 using Cocorra.DAL.Models;
 using Cocorra.DAL.Repository.AuditLogRepository;
@@ -241,6 +242,172 @@ public class AdminServiceModeratorScopeTests : IDisposable
             var adminEmailSearch = await service.GetAllUsersAsync("unique_oracle_email", 1, 10, callerIsAdmin: true);
             Assert.Equal(1, adminEmailSearch.TotalCount);
             Assert.Single(adminEmailSearch.Data!);
+        }
+    }
+
+    [Theory]
+    [InlineData("Nadia", "Hassan", "Nadia Hassan", false)]
+    [InlineData("Nadia", "Hassan", "Nadia Hassan", true)]
+    [InlineData("Rufi", "26", "Rufi 26", false)]
+    [InlineData("Rufi", "26", "Rufi 26", true)]
+    [InlineData("شيماء", "محمد", "شيماء محمد", false)]
+    [InlineData("شيماء", "محمد", "شيماء محمد", true)]
+    public async Task GetAllUsersAsync_FullNameSearch_ReturnsExactMatchingUser(
+        string firstName, string lastName, string search, bool callerIsAdmin)
+    {
+        var target = await SeedUserAsync(firstName, lastName, "target@cocorra.test", UserStatus.Active, AppRoles.User);
+        await SeedUserAsync(firstName, "OtherLast", "same_first@cocorra.test", UserStatus.Active, AppRoles.User);
+        await SeedUserAsync("OtherFirst", lastName, "same_last@cocorra.test", UserStatus.Active, AppRoles.User);
+
+        var (service, _, scope) = CreateServiceScope();
+        using (scope)
+        {
+            var result = await service.GetAllUsersAsync(search, 1, 10, callerIsAdmin: callerIsAdmin);
+
+            Assert.True(result.Succeeded);
+            Assert.Equal(1, result.TotalCount);
+            var matched = Assert.Single(result.Data!);
+            Assert.Equal(target.Id.ToString(), matched.Id);
+        }
+    }
+
+    [Theory]
+    [InlineData("Nadia", false, true)]
+    [InlineData("Hassan", false, true)]
+    [InlineData("dia Has", false, true)]
+    [InlineData("Hassan Nadia", false, false)]
+    [InlineData("Nadia", true, true)]
+    [InlineData("Hassan", true, true)]
+    [InlineData("dia Has", true, true)]
+    [InlineData("Hassan Nadia", true, false)]
+    public async Task GetAllUsersAsync_NameSubstringAndOrderQueries_MatchesContiguousFullNameOnly(
+        string search, bool callerIsAdmin, bool shouldMatch)
+    {
+        var target = await SeedUserAsync("Nadia", "Hassan", "member_one@cocorra.test", UserStatus.Active, AppRoles.User);
+        await SeedUserAsync("Tariq", "Salem", "member_two@cocorra.test", UserStatus.Active, AppRoles.User);
+
+        var (service, _, scope) = CreateServiceScope();
+        using (scope)
+        {
+            var result = await service.GetAllUsersAsync(search, 1, 10, callerIsAdmin: callerIsAdmin);
+
+            Assert.True(result.Succeeded);
+            if (shouldMatch)
+            {
+                Assert.Equal(1, result.TotalCount);
+                var matched = Assert.Single(result.Data!);
+                Assert.Equal(target.Id.ToString(), matched.Id);
+            }
+            else
+            {
+                Assert.Equal(0, result.TotalCount);
+                Assert.Empty(result.Data!);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("oracle_lookup@cocorra.test")]
+    [InlineData("oracle_lookup")]
+    public async Task GetAllUsersAsync_SearchByEmail_ReturnsEmptyForModeratorAndMatchesForAdmin(string search)
+    {
+        var target = await SeedUserAsync("Nadia", "Hassan", "oracle_lookup@cocorra.test", UserStatus.Active, AppRoles.User);
+        await SeedUserAsync("Tariq", "Salem", "other_member@cocorra.test", UserStatus.Active, AppRoles.User);
+
+        var (service, _, scope) = CreateServiceScope();
+        using (scope)
+        {
+            var modResult = await service.GetAllUsersAsync(search, 1, 10, callerIsAdmin: false);
+            Assert.True(modResult.Succeeded);
+            Assert.Equal(0, modResult.TotalCount);
+            Assert.Empty(modResult.Data!);
+
+            var adminResult = await service.GetAllUsersAsync(search, 1, 10, callerIsAdmin: true);
+            Assert.True(adminResult.Succeeded);
+            Assert.Equal(1, adminResult.TotalCount);
+            var matched = Assert.Single(adminResult.Data!);
+            Assert.Equal(target.Id.ToString(), matched.Id);
+        }
+    }
+
+    [Fact]
+    public async Task GetAllUsersAsync_FullNameMatchingAdminAccount_ExcludedForModeratorAndReturnedForAdmin()
+    {
+        var admin = await SeedUserAsync("Salma", "Director", "account_admin@cocorra.test", UserStatus.Active, AppRoles.Admin);
+        await SeedUserAsync("Nadia", "Hassan", "account_member@cocorra.test", UserStatus.Active, AppRoles.User);
+
+        var (service, _, scope) = CreateServiceScope();
+        using (scope)
+        {
+            var modResult = await service.GetAllUsersAsync("Salma Director", 1, 10, callerIsAdmin: false);
+            Assert.True(modResult.Succeeded);
+            Assert.Equal(0, modResult.TotalCount);
+            Assert.Empty(modResult.Data!);
+
+            var adminResult = await service.GetAllUsersAsync("Salma Director", 1, 10, callerIsAdmin: true);
+            Assert.True(adminResult.Succeeded);
+            Assert.Equal(1, adminResult.TotalCount);
+            var matched = Assert.Single(adminResult.Data!);
+            Assert.Equal(admin.Id.ToString(), matched.Id);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetAllUsersAsync_FullNameMatchingDeletedUser_ExcludesDeletedUser(bool callerIsAdmin)
+    {
+        await SeedUserAsync("Layla", "Mansour", "deleted_member@cocorra.test", UserStatus.Deleted, AppRoles.User);
+        var active = await SeedUserAsync("Layla", "Mansour", "active_member@cocorra.test", UserStatus.Active, AppRoles.User);
+
+        var (service, _, scope) = CreateServiceScope();
+        using (scope)
+        {
+            var result = await service.GetAllUsersAsync("Layla Mansour", 1, 10, callerIsAdmin: callerIsAdmin);
+
+            Assert.True(result.Succeeded);
+            Assert.Equal(1, result.TotalCount);
+            var matched = Assert.Single(result.Data!);
+            Assert.Equal(active.Id.ToString(), matched.Id);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetAllUsersAsync_SearchWithPagination_ReturnsAccurateTotalCountAndNonOverlappingPages(bool callerIsAdmin)
+    {
+        var first = await SeedUserAsync("Amina", "Farouk", "member1@cocorra.test", UserStatus.Active, AppRoles.User);
+        var second = await SeedUserAsync("Basmala", "Farouk", "member2@cocorra.test", UserStatus.Active, AppRoles.User);
+        var third = await SeedUserAsync("Dina", "Farouk", "member3@cocorra.test", UserStatus.Active, AppRoles.User);
+        await SeedUserAsync("Nadia", "Salem", "member4@cocorra.test", UserStatus.Active, AppRoles.User);
+
+        var expectedIds = new HashSet<string>
+        {
+            first.Id.ToString(),
+            second.Id.ToString(),
+            third.Id.ToString()
+        };
+
+        var (service, _, scope) = CreateServiceScope();
+        using (scope)
+        {
+            var page1 = await service.GetAllUsersAsync("Farouk", page: 1, pageSize: 2, callerIsAdmin: callerIsAdmin);
+            var page2 = await service.GetAllUsersAsync("Farouk", page: 2, pageSize: 2, callerIsAdmin: callerIsAdmin);
+
+            Assert.True(page1.Succeeded);
+            Assert.Equal(3, page1.TotalCount);
+            var page1Ids = page1.Data!.Select(u => u.Id).ToList();
+            Assert.Equal(2, page1Ids.Count);
+
+            Assert.True(page2.Succeeded);
+            Assert.Equal(3, page2.TotalCount);
+            var page2Ids = page2.Data!.Select(u => u.Id).ToList();
+            Assert.Single(page2Ids);
+
+            var combinedIds = page1Ids.Concat(page2Ids).ToList();
+            Assert.Equal(3, combinedIds.Distinct().Count());
+            Assert.Equal(expectedIds, combinedIds.ToHashSet());
         }
     }
 
@@ -900,6 +1067,282 @@ public class AdminServiceModeratorScopeTests : IDisposable
             Assert.Equal(2, result.TotalCount);
             Assert.Equal(Math.Min(2, expectedPageSize), result.Data!.Count());
         }
+    }
+
+    [Theory]
+    [InlineData(UserStatus.Active)]
+    [InlineData(UserStatus.Banned)]
+    [InlineData(UserStatus.ReRecord)]
+    public async Task ChangeUserStatusAsync_AsModeratorTargetingRejectedUser_Returns403AndLeavesStateAndAuditUntouched(
+        UserStatus newStatus)
+    {
+        var actorId = Guid.NewGuid();
+        var target = await SeedUserAsync(
+            "Rejected",
+            "Applicant",
+            $"rejected_{newStatus}@cocorra.test",
+            UserStatus.Rejected,
+            AppRoles.User,
+            fcmToken: "rejected-fcm");
+        var originalStamp = target.SecurityStamp;
+        var originalLockoutEnabled = target.LockoutEnabled;
+        var originalLockoutEnd = target.LockoutEnd;
+
+        var (service, _, scope) = CreateServiceScope();
+        using (scope)
+        {
+            var result = await service.ChangeUserStatusAsync(
+                target.Id,
+                newStatus,
+                "Moderator attempted status change on rejected account",
+                actorId,
+                callerIsAdmin: false);
+
+            Assert.False(result.Succeeded);
+            Assert.Equal(HttpStatusCode.Forbidden, result.StatusCode);
+            Assert.Equal("Only an Admin can change the status of a rejected account.", result.Message);
+            Assert.False(result.SessionRevoked);
+        }
+
+        var reloaded = await ReloadUserAsync(target.Id);
+        Assert.Equal(UserStatus.Rejected, reloaded.Status);
+        Assert.Equal(originalStamp, reloaded.SecurityStamp);
+        Assert.Equal(originalLockoutEnabled, reloaded.LockoutEnabled);
+        Assert.Equal(originalLockoutEnd, reloaded.LockoutEnd);
+        Assert.Empty(await ReadAllAuditLogsAsync());
+        _emailServiceMock.Verify(
+            e => e.SendEmailAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+        _pushServiceMock.Verify(
+            p => p.SendPushNotificationAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, string>>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task ChangeUserStatusAsync_AsAdminActivatingRejectedUser_SucceedsPersistsActiveAndWritesAuditRow()
+    {
+        var adminId = Guid.NewGuid();
+        var target = await SeedUserAsync(
+            "Rejected",
+            "Appeal",
+            "rejected_appeal@cocorra.test",
+            UserStatus.Rejected,
+            AppRoles.User);
+
+        var (service, _, scope) = CreateServiceScope();
+        using (scope)
+        {
+            var result = await service.ChangeUserStatusAsync(
+                target.Id,
+                UserStatus.Active,
+                "  Approved after manual review  ",
+                adminId,
+                callerIsAdmin: true);
+
+            Assert.True(result.Succeeded);
+            Assert.Equal(HttpStatusCode.OK, result.StatusCode);
+            Assert.False(result.SessionRevoked);
+        }
+
+        var reloaded = await ReloadUserAsync(target.Id);
+        Assert.Equal(UserStatus.Active, reloaded.Status);
+        Assert.False(reloaded.LockoutEnabled);
+        Assert.Null(reloaded.LockoutEnd);
+
+        var auditRow = Assert.Single(await ReadAllAuditLogsAsync());
+        Assert.Equal(AuditActions.UserStatusChanged, auditRow.Action);
+        Assert.Equal(adminId, auditRow.ActorUserId);
+        Assert.Equal(target.Id, auditRow.TargetUserId);
+        Assert.Equal(AuditCategories.UserModeration, auditRow.Category);
+        Assert.Equal(AuditEntityTypes.User, auditRow.EntityType);
+        Assert.Equal(target.Id.ToString(), auditRow.EntityId);
+        Assert.Equal("Rejected", auditRow.FromState);
+        Assert.Equal("Active", auditRow.ToState);
+        Assert.Equal("Approved after manual review", auditRow.Reason);
+    }
+
+    [Fact]
+    public async Task ChangeUserStatusAsync_AsModeratorWithInvalidReasonAgainstRejectedUser_ReturnsBadRequestBeforeRejectedCheck()
+    {
+        var actorId = Guid.NewGuid();
+        var target = await SeedUserAsync(
+            "Rejected",
+            "InvalidReason",
+            "rejected_short_reason@cocorra.test",
+            UserStatus.Rejected,
+            AppRoles.User);
+        var originalStamp = target.SecurityStamp;
+        var originalLockoutEnabled = target.LockoutEnabled;
+        var originalLockoutEnd = target.LockoutEnd;
+
+        var (service, _, scope) = CreateServiceScope();
+        using (scope)
+        {
+            var result = await service.ChangeUserStatusAsync(
+                target.Id,
+                UserStatus.Active,
+                "ab",
+                actorId,
+                callerIsAdmin: false);
+
+            Assert.False(result.Succeeded);
+            Assert.Equal(HttpStatusCode.BadRequest, result.StatusCode);
+            Assert.Equal("Reason is required and must be between 3 and 1000 characters.", result.Message);
+            Assert.False(result.SessionRevoked);
+        }
+
+        var reloaded = await ReloadUserAsync(target.Id);
+        Assert.Equal(UserStatus.Rejected, reloaded.Status);
+        Assert.Equal(originalStamp, reloaded.SecurityStamp);
+        Assert.Equal(originalLockoutEnabled, reloaded.LockoutEnabled);
+        Assert.Equal(originalLockoutEnd, reloaded.LockoutEnd);
+        Assert.Empty(await ReadAllAuditLogsAsync());
+    }
+
+    [Theory]
+    [InlineData(AppRoles.Moderator)]
+    [InlineData(AppRoles.Coach)]
+    [InlineData(AppRoles.RecordReviewer)]
+    public async Task ChangeUserStatusAsync_AsModeratorTargetingRejectedStaffUser_ReturnsStaffForbiddenBeforeRejectedCheck(
+        string staffRole)
+    {
+        var actorId = Guid.NewGuid();
+        var target = await SeedUserAsync(
+            "Rejected",
+            staffRole,
+            $"rejected_{staffRole.ToLowerInvariant()}@cocorra.test",
+            UserStatus.Rejected,
+            staffRole);
+        var originalStamp = target.SecurityStamp;
+        var originalLockoutEnabled = target.LockoutEnabled;
+        var originalLockoutEnd = target.LockoutEnd;
+
+        var (service, _, scope) = CreateServiceScope();
+        using (scope)
+        {
+            var result = await service.ChangeUserStatusAsync(
+                target.Id,
+                UserStatus.Active,
+                "Valid moderation reason",
+                actorId,
+                callerIsAdmin: false);
+
+            Assert.False(result.Succeeded);
+            Assert.Equal(HttpStatusCode.Forbidden, result.StatusCode);
+            Assert.Equal("Moderators cannot change the status of staff or admin accounts.", result.Message);
+            Assert.False(result.SessionRevoked);
+        }
+
+        var reloaded = await ReloadUserAsync(target.Id);
+        Assert.Equal(UserStatus.Rejected, reloaded.Status);
+        Assert.Equal(originalStamp, reloaded.SecurityStamp);
+        Assert.Equal(originalLockoutEnabled, reloaded.LockoutEnabled);
+        Assert.Equal(originalLockoutEnd, reloaded.LockoutEnd);
+        Assert.Empty(await ReadAllAuditLogsAsync());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ChangeUserStatusAsync_TargetingDeletedUser_ReturnsConflictWhileMissingUserReturnsNotFound(
+        bool callerIsAdmin)
+    {
+        var actorId = Guid.NewGuid();
+        var deletedUser = await SeedUserAsync(
+            "Deleted",
+            "Account",
+            $"deleted_{callerIsAdmin}@cocorra.test",
+            UserStatus.Deleted,
+            AppRoles.User,
+            fcmToken: "deleted-fcm");
+        var originalStamp = deletedUser.SecurityStamp;
+        var originalLockoutEnabled = deletedUser.LockoutEnabled;
+        var originalLockoutEnd = deletedUser.LockoutEnd;
+
+        var (service, _, scope) = CreateServiceScope();
+        using (scope)
+        {
+            var deletedResult = await service.ChangeUserStatusAsync(
+                deletedUser.Id,
+                UserStatus.Banned,
+                "Attempting ban on deleted user",
+                actorId,
+                callerIsAdmin: callerIsAdmin);
+            var missingResult = await service.ChangeUserStatusAsync(
+                Guid.NewGuid(),
+                UserStatus.Banned,
+                "Attempting ban on missing user",
+                actorId,
+                callerIsAdmin: callerIsAdmin);
+
+            Assert.False(deletedResult.Succeeded);
+            Assert.Equal(HttpStatusCode.Conflict, deletedResult.StatusCode);
+            Assert.Equal("User account has already been deleted.", deletedResult.Message);
+            Assert.False(deletedResult.SessionRevoked);
+
+            Assert.False(missingResult.Succeeded);
+            Assert.Equal(HttpStatusCode.NotFound, missingResult.StatusCode);
+            Assert.Equal("User not found", missingResult.Message);
+            Assert.False(missingResult.SessionRevoked);
+        }
+
+        var reloaded = await ReloadUserAsync(deletedUser.Id);
+        Assert.Equal(UserStatus.Deleted, reloaded.Status);
+        Assert.Equal(originalStamp, reloaded.SecurityStamp);
+        Assert.Equal(originalLockoutEnabled, reloaded.LockoutEnabled);
+        Assert.Equal(originalLockoutEnd, reloaded.LockoutEnd);
+        Assert.Empty(await ReadAllAuditLogsAsync());
+        _emailServiceMock.Verify(
+            e => e.SendEmailAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+        _pushServiceMock.Verify(
+            p => p.SendPushNotificationAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, string>>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task BlockDeviceAndEmailAsync_TargetingDeletedUser_ReturnsConflictAndLeavesStateDevicesAndAuditUntouched()
+    {
+        var adminId = Guid.NewGuid();
+        var deletedUser = await SeedUserAsync(
+            "Deleted",
+            "DeviceTarget",
+            "deleted_device_block@cocorra.test",
+            UserStatus.Deleted,
+            AppRoles.User,
+            fcmToken: "deleted-fcm",
+            lockoutEnd: new DateTimeOffset(2028, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var originalStamp = deletedUser.SecurityStamp;
+        var originalLockoutEnabled = deletedUser.LockoutEnabled;
+        var originalLockoutEnd = deletedUser.LockoutEnd;
+
+        var (service, _, scope) = CreateServiceScope();
+        using (scope)
+        {
+            var result = await service.BlockDeviceAndEmailAsync(
+                new BlockDeviceAndEmailDto
+                {
+                    Email = deletedUser.Email!,
+                    Reason = "Attempt to block devices of deleted account"
+                },
+                adminId);
+
+            Assert.False(result.Succeeded);
+            Assert.Equal(HttpStatusCode.Conflict, result.StatusCode);
+            Assert.Equal("User account has already been deleted.", result.Message);
+            Assert.Null(result.Data);
+        }
+
+        var reloaded = await ReloadUserAsync(deletedUser.Id);
+        Assert.Equal(UserStatus.Deleted, reloaded.Status);
+        Assert.Equal(originalStamp, reloaded.SecurityStamp);
+        Assert.Equal(originalLockoutEnabled, reloaded.LockoutEnabled);
+        Assert.Equal(originalLockoutEnd, reloaded.LockoutEnd);
+        Assert.Equal("deleted-fcm", reloaded.FcmToken);
+        _blockedDevicesRepoMock.Verify(
+            r => r.BlockAllDevicesForUserAsync(It.IsAny<Guid>()),
+            Times.Never);
+        Assert.Empty(await ReadAllAuditLogsAsync());
     }
 
     private static async Task<Guid> SeedSupportChatAsync(

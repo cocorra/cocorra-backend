@@ -701,8 +701,10 @@ else
 }
 
 app.UseWebSockets();
-app.UseRateLimiter();
+// CORS runs first so preflight OPTIONS requests are answered without spending a rate-limit permit,
+// and a 429 still carries CORS headers, so the browser reports it instead of an opaque network failure.
 app.UseCors("CorsPolicy");
+app.UseRateLimiter();
 
 app.UseAuthentication();
 app.UseAuthorization();

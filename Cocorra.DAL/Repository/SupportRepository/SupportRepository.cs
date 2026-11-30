@@ -168,6 +168,24 @@ namespace Cocorra.DAL.Repository.SupportRepository
                 .FirstOrDefaultAsync();
         }
 
+        public async Task<Dictionary<Guid, List<string>>> GetRoleNamesByUserIdsAsync(IReadOnlyCollection<Guid> userIds)
+        {
+            if (userIds.Count == 0)
+                return new Dictionary<Guid, List<string>>();
+
+            var rows = await (
+                    from userRole in _dbContext.UserRoles
+                    join role in _dbContext.Roles on userRole.RoleId equals role.Id
+                    where userIds.Contains(userRole.UserId) && role.Name != null
+                    select new { userRole.UserId, RoleName = role.Name! })
+                .AsNoTracking()
+                .ToListAsync();
+
+            return rows
+                .GroupBy(row => row.UserId)
+                .ToDictionary(group => group.Key, group => group.Select(row => row.RoleName).ToList());
+        }
+
         public async Task<SupportTicket?> GetTicketByIdAsync(Guid ticketId)
         {
             return await _dbContext.SupportTickets.FindAsync(ticketId);
