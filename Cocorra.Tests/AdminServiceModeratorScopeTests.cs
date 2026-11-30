@@ -244,6 +244,172 @@ public class AdminServiceModeratorScopeTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData("Nadia", "Hassan", "Nadia Hassan", false)]
+    [InlineData("Nadia", "Hassan", "Nadia Hassan", true)]
+    [InlineData("Rufi", "26", "Rufi 26", false)]
+    [InlineData("Rufi", "26", "Rufi 26", true)]
+    [InlineData("شيماء", "محمد", "شيماء محمد", false)]
+    [InlineData("شيماء", "محمد", "شيماء محمد", true)]
+    public async Task GetAllUsersAsync_FullNameSearch_ReturnsExactMatchingUser(
+        string firstName, string lastName, string search, bool callerIsAdmin)
+    {
+        var target = await SeedUserAsync(firstName, lastName, "target@cocorra.test", UserStatus.Active, AppRoles.User);
+        await SeedUserAsync(firstName, "OtherLast", "same_first@cocorra.test", UserStatus.Active, AppRoles.User);
+        await SeedUserAsync("OtherFirst", lastName, "same_last@cocorra.test", UserStatus.Active, AppRoles.User);
+
+        var (service, _, scope) = CreateServiceScope();
+        using (scope)
+        {
+            var result = await service.GetAllUsersAsync(search, 1, 10, callerIsAdmin: callerIsAdmin);
+
+            Assert.True(result.Succeeded);
+            Assert.Equal(1, result.TotalCount);
+            var matched = Assert.Single(result.Data!);
+            Assert.Equal(target.Id.ToString(), matched.Id);
+        }
+    }
+
+    [Theory]
+    [InlineData("Nadia", false, true)]
+    [InlineData("Hassan", false, true)]
+    [InlineData("dia Has", false, true)]
+    [InlineData("Hassan Nadia", false, false)]
+    [InlineData("Nadia", true, true)]
+    [InlineData("Hassan", true, true)]
+    [InlineData("dia Has", true, true)]
+    [InlineData("Hassan Nadia", true, false)]
+    public async Task GetAllUsersAsync_NameSubstringAndOrderQueries_MatchesContiguousFullNameOnly(
+        string search, bool callerIsAdmin, bool shouldMatch)
+    {
+        var target = await SeedUserAsync("Nadia", "Hassan", "member_one@cocorra.test", UserStatus.Active, AppRoles.User);
+        await SeedUserAsync("Tariq", "Salem", "member_two@cocorra.test", UserStatus.Active, AppRoles.User);
+
+        var (service, _, scope) = CreateServiceScope();
+        using (scope)
+        {
+            var result = await service.GetAllUsersAsync(search, 1, 10, callerIsAdmin: callerIsAdmin);
+
+            Assert.True(result.Succeeded);
+            if (shouldMatch)
+            {
+                Assert.Equal(1, result.TotalCount);
+                var matched = Assert.Single(result.Data!);
+                Assert.Equal(target.Id.ToString(), matched.Id);
+            }
+            else
+            {
+                Assert.Equal(0, result.TotalCount);
+                Assert.Empty(result.Data!);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("oracle_lookup@cocorra.test")]
+    [InlineData("oracle_lookup")]
+    public async Task GetAllUsersAsync_SearchByEmail_ReturnsEmptyForModeratorAndMatchesForAdmin(string search)
+    {
+        var target = await SeedUserAsync("Nadia", "Hassan", "oracle_lookup@cocorra.test", UserStatus.Active, AppRoles.User);
+        await SeedUserAsync("Tariq", "Salem", "other_member@cocorra.test", UserStatus.Active, AppRoles.User);
+
+        var (service, _, scope) = CreateServiceScope();
+        using (scope)
+        {
+            var modResult = await service.GetAllUsersAsync(search, 1, 10, callerIsAdmin: false);
+            Assert.True(modResult.Succeeded);
+            Assert.Equal(0, modResult.TotalCount);
+            Assert.Empty(modResult.Data!);
+
+            var adminResult = await service.GetAllUsersAsync(search, 1, 10, callerIsAdmin: true);
+            Assert.True(adminResult.Succeeded);
+            Assert.Equal(1, adminResult.TotalCount);
+            var matched = Assert.Single(adminResult.Data!);
+            Assert.Equal(target.Id.ToString(), matched.Id);
+        }
+    }
+
+    [Fact]
+    public async Task GetAllUsersAsync_FullNameMatchingAdminAccount_ExcludedForModeratorAndReturnedForAdmin()
+    {
+        var admin = await SeedUserAsync("Salma", "Director", "account_admin@cocorra.test", UserStatus.Active, AppRoles.Admin);
+        await SeedUserAsync("Nadia", "Hassan", "account_member@cocorra.test", UserStatus.Active, AppRoles.User);
+
+        var (service, _, scope) = CreateServiceScope();
+        using (scope)
+        {
+            var modResult = await service.GetAllUsersAsync("Salma Director", 1, 10, callerIsAdmin: false);
+            Assert.True(modResult.Succeeded);
+            Assert.Equal(0, modResult.TotalCount);
+            Assert.Empty(modResult.Data!);
+
+            var adminResult = await service.GetAllUsersAsync("Salma Director", 1, 10, callerIsAdmin: true);
+            Assert.True(adminResult.Succeeded);
+            Assert.Equal(1, adminResult.TotalCount);
+            var matched = Assert.Single(adminResult.Data!);
+            Assert.Equal(admin.Id.ToString(), matched.Id);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetAllUsersAsync_FullNameMatchingDeletedUser_ExcludesDeletedUser(bool callerIsAdmin)
+    {
+        await SeedUserAsync("Layla", "Mansour", "deleted_member@cocorra.test", UserStatus.Deleted, AppRoles.User);
+        var active = await SeedUserAsync("Layla", "Mansour", "active_member@cocorra.test", UserStatus.Active, AppRoles.User);
+
+        var (service, _, scope) = CreateServiceScope();
+        using (scope)
+        {
+            var result = await service.GetAllUsersAsync("Layla Mansour", 1, 10, callerIsAdmin: callerIsAdmin);
+
+            Assert.True(result.Succeeded);
+            Assert.Equal(1, result.TotalCount);
+            var matched = Assert.Single(result.Data!);
+            Assert.Equal(active.Id.ToString(), matched.Id);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetAllUsersAsync_SearchWithPagination_ReturnsAccurateTotalCountAndNonOverlappingPages(bool callerIsAdmin)
+    {
+        var first = await SeedUserAsync("Amina", "Farouk", "member1@cocorra.test", UserStatus.Active, AppRoles.User);
+        var second = await SeedUserAsync("Basmala", "Farouk", "member2@cocorra.test", UserStatus.Active, AppRoles.User);
+        var third = await SeedUserAsync("Dina", "Farouk", "member3@cocorra.test", UserStatus.Active, AppRoles.User);
+        await SeedUserAsync("Nadia", "Salem", "member4@cocorra.test", UserStatus.Active, AppRoles.User);
+
+        var expectedIds = new HashSet<string>
+        {
+            first.Id.ToString(),
+            second.Id.ToString(),
+            third.Id.ToString()
+        };
+
+        var (service, _, scope) = CreateServiceScope();
+        using (scope)
+        {
+            var page1 = await service.GetAllUsersAsync("Farouk", page: 1, pageSize: 2, callerIsAdmin: callerIsAdmin);
+            var page2 = await service.GetAllUsersAsync("Farouk", page: 2, pageSize: 2, callerIsAdmin: callerIsAdmin);
+
+            Assert.True(page1.Succeeded);
+            Assert.Equal(3, page1.TotalCount);
+            var page1Ids = page1.Data!.Select(u => u.Id).ToList();
+            Assert.Equal(2, page1Ids.Count);
+
+            Assert.True(page2.Succeeded);
+            Assert.Equal(3, page2.TotalCount);
+            var page2Ids = page2.Data!.Select(u => u.Id).ToList();
+            Assert.Single(page2Ids);
+
+            var combinedIds = page1Ids.Concat(page2Ids).ToList();
+            Assert.Equal(3, combinedIds.Distinct().Count());
+            Assert.Equal(expectedIds, combinedIds.ToHashSet());
+        }
+    }
+
     [Fact]
     public async Task GetUserByIdAsync_AdminTargetAndPlainTarget_EnforcesVisibilityAndMasking()
     {
