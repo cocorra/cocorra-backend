@@ -29,6 +29,10 @@ namespace Cocorra.BLL.Services.SupportService
         private const int MinReasonLength = 3;
         private const int MaxReasonLength = 1000;
         private const string InvalidReasonMessage = "A reason between 3 and 1000 characters is required.";
+        private const string ReportAlreadyHandledMessage = "This report has already been handled.";
+        private const string StaffTargetDenialMessage = "Moderators cannot take actions against staff accounts.";
+        private const string VoiceVerificationTargetDenialMessage = "Moderators cannot take actions against accounts in voice verification.";
+        private const string AdminTargetDenialMessage = "Cannot take disciplinary actions on an Admin account.";
 
         private readonly ISupportRepository _supportRepo;
         private readonly IUploadImage _uploadImage;
@@ -217,7 +221,7 @@ namespace Cocorra.BLL.Services.SupportService
             var (totalCount, reports) = await _supportRepo.GetPagedReportsAsync(
                 category, status, pageNumber, pageSize, excludeAdmins: !callerIsAdmin);
 
-            return await BuildReportPageAsync(totalCount, reports, pageNumber, pageSize);
+            return await BuildReportPageAsync(totalCount, reports, pageNumber, pageSize, callerIsAdmin);
         }
 
         public async Task<PagedResponse<ReportDetailsDto>> GetFilteredReportsAsync(ReportListQuery query, bool callerIsAdmin)
@@ -229,14 +233,15 @@ namespace Cocorra.BLL.Services.SupportService
             };
 
             var (totalCount, reports) = await _supportRepo.GetPagedReportsAsync(paged, excludeAdmins: !callerIsAdmin);
-            return await BuildReportPageAsync(totalCount, reports, paged.PageNumber, paged.PageSize);
+            return await BuildReportPageAsync(totalCount, reports, paged.PageNumber, paged.PageSize, callerIsAdmin);
         }
 
         private async Task<PagedResponse<ReportDetailsDto>> BuildReportPageAsync(
-            int totalCount, List<Report> reports, int pageNumber, int pageSize)
+            int totalCount, List<Report> reports, int pageNumber, int pageSize, bool callerIsAdmin)
         {
             var summary = await LoadReportContextSummaryAsync(reports);
-            var items = reports.Select(r => MapToReportDetailsDto(r, summary)).ToList();
+            var targetRoles = await LoadReportedUserRolesAsync(reports);
+            var items = reports.Select(r => MapToReportDetailsDto(r, summary, targetRoles, callerIsAdmin)).ToList();
 
             return Paginated(items, totalCount, pageNumber, pageSize);
         }
@@ -256,6 +261,17 @@ namespace Cocorra.BLL.Services.SupportService
             return await _supportRepo.GetReportContextSummaryAsync(reportIds, messageIds);
         }
 
+        private Task<Dictionary<Guid, List<string>>> LoadReportedUserRolesAsync(IReadOnlyCollection<Report> reports)
+        {
+            var reportedUserIds = reports
+                .Where(r => r.ReportedUserId.HasValue)
+                .Select(r => r.ReportedUserId!.Value)
+                .Distinct()
+                .ToList();
+
+            return _supportRepo.GetRoleNamesByUserIdsAsync(reportedUserIds);
+        }
+
         public async Task<Response<ReportDetailsDto>> GetReportByIdAsync(Guid reportId, Guid callerId, bool callerIsAdmin)
         {
             var report = await _supportRepo.GetReportDetailsByIdAsync(reportId);
@@ -263,6 +279,7 @@ namespace Cocorra.BLL.Services.SupportService
                 return NotFound<ReportDetailsDto>("Report not found.");
 
             var summary = await LoadReportContextSummaryAsync(new[] { report });
+            var targetRoles = await LoadReportedUserRolesAsync(new[] { report });
 
             await RecordAuditAsync(new AuditEntry(
                 AuditActions.ReportViewed,
@@ -276,11 +293,27 @@ namespace Cocorra.BLL.Services.SupportService
                 EntityId = report.Id.ToString()
             });
 
-            return Success(MapToReportDetailsDto(report, summary));
+            return Success(MapToReportDetailsDto(report, summary, targetRoles, callerIsAdmin));
         }
 
-        private ReportDetailsDto MapToReportDetailsDto(Report report, ReportContextSummary? summary = null) => new()
+        private ReportDetailsDto MapToReportDetailsDto(
+            Report report,
+            ReportContextSummary? summary,
+            IReadOnlyDictionary<Guid, List<string>> targetRolesByUserId,
+            bool callerIsAdmin)
         {
+            var targetDenial = report.ReportedUser is null
+                ? null
+                : ReportTargetDenialReason(
+                    targetRolesByUserId.GetValueOrDefault(report.ReportedUser.Id) ?? new List<string>(),
+                    report.ReportedUser.Status,
+                    callerIsAdmin);
+            var isOpen = report.StatusCode == ReportStatus.Open;
+            var canTakeAction = isOpen && targetDenial is null;
+            var canChangeStatus = callerIsAdmin || targetDenial is null;
+
+            return new ReportDetailsDto
+            {
             Id = report.Id,
             ReporterId = report.ReporterId,
             ReporterName = report.Source == ReportSource.AutoModeration
@@ -319,8 +352,12 @@ namespace Cocorra.BLL.Services.SupportService
                 && summary is not null
                 && summary.SameMessageUserReportCounts.TryGetValue(report.ReportedTextRoomMessageId.Value, out var sameMessageCount)
                     ? sameMessageCount
-                    : 0
-        };
+                    : 0,
+                CanTakeAction = canTakeAction,
+                CanChangeStatus = canChangeStatus,
+                ActionBlockedReason = DescribeBlockedReason(targetDenial, isOpen, canChangeStatus)
+            };
+        }
 
         public async Task<Response<PrivateFileUrlDto>> GetReportScreenshotUrlAsync(Guid reportId, bool callerIsAdmin)
         {
@@ -370,6 +407,15 @@ namespace Cocorra.BLL.Services.SupportService
             var report = await _supportRepo.GetReportByIdAsync(reportId);
             if (report == null || (!callerIsAdmin && await ReportInvolvesAdminAsync(report)))
                 return NotFound<string>("Report not found.");
+
+            // Same target rule as TakeActionOnReportAsync: otherwise a Moderator could close, through a
+            // status change, a report about a staff account (their own included) that they may not dismiss.
+            if (!callerIsAdmin)
+            {
+                var (_, targetDenial) = await AuthorizeReportTargetAsync(report.ReportedUserId, callerIsAdmin);
+                if (targetDenial != null)
+                    return targetDenial;
+            }
 
             var oldStatus = string.IsNullOrWhiteSpace(report.Status) ? report.StatusCode.ToString() : report.Status;
             var canonicalStatus = parsedStatus.ToString();
@@ -538,33 +584,42 @@ namespace Cocorra.BLL.Services.SupportService
             }
 
             var roles = await _userManager.GetRolesAsync(reportedUser) ?? Array.Empty<string>();
-            if (!callerIsAdmin)
+            if (!callerIsAdmin && HasAdminRole(roles))
             {
-                if (roles.Any(r => string.Equals(r, AppRoles.Admin, StringComparison.OrdinalIgnoreCase)))
-                {
-                    return (null, NotFound<string>("Reported user not found."));
-                }
-
-                if (AppRoles.AnyProtectedFromModerators(roles))
-                {
-                    return (reportedUser, Forbidden<string>("Moderators cannot take actions against staff accounts."));
-                }
-
-                if (reportedUser.Status is UserStatus.Pending or UserStatus.ReRecord)
-                {
-                    return (reportedUser, Forbidden<string>("Moderators cannot take actions against accounts in voice verification."));
-                }
-
-                return (reportedUser, null);
+                return (null, NotFound<string>("Reported user not found."));
             }
 
-            if (roles.Any(r => string.Equals(r, AppRoles.Admin, StringComparison.OrdinalIgnoreCase)))
-            {
-                return (reportedUser, Forbidden<string>("Cannot take disciplinary actions on an Admin account."));
-            }
-
-            return (reportedUser, null);
+            var denialReason = ReportTargetDenialReason(roles.ToList(), reportedUser.Status, callerIsAdmin);
+            return (reportedUser, denialReason is null ? null : Forbidden<string>(denialReason));
         }
+
+        internal static string? ReportTargetDenialReason(
+            IReadOnlyCollection<string> targetRoles, UserStatus targetStatus, bool callerIsAdmin)
+        {
+            if (callerIsAdmin)
+                return HasAdminRole(targetRoles) ? AdminTargetDenialMessage : null;
+
+            if (AppRoles.AnyProtectedFromModerators(targetRoles))
+                return StaffTargetDenialMessage;
+
+            if (targetStatus is UserStatus.Pending or UserStatus.ReRecord)
+                return VoiceVerificationTargetDenialMessage;
+
+            return null;
+        }
+
+        // TakeActionOnReportAsync answers 409 for a handled report before it checks the target,
+        // so a closed report reports "already handled" unless its status is locked as well.
+        private static string? DescribeBlockedReason(string? targetDenial, bool isOpen, bool canChangeStatus)
+        {
+            if (!canChangeStatus || isOpen)
+                return targetDenial;
+
+            return ReportAlreadyHandledMessage;
+        }
+
+        private static bool HasAdminRole(IEnumerable<string> roles) =>
+            roles.Any(r => string.Equals(r, AppRoles.Admin, StringComparison.OrdinalIgnoreCase));
 
         public async Task<Response<string>> TakeActionOnReportAsync(
             Guid reportId, TakeReportActionDto dto, Guid callerId, bool callerIsAdmin)
@@ -577,7 +632,7 @@ namespace Cocorra.BLL.Services.SupportService
                 return NotFound<string>("Report not found.");
 
             if (report.StatusCode != ReportStatus.Open)
-                return Conflict<string>("This report has already been handled.");
+                return Conflict<string>(ReportAlreadyHandledMessage);
 
             var oldStatus = string.IsNullOrWhiteSpace(report.Status) ? report.StatusCode.ToString() : report.Status;
 

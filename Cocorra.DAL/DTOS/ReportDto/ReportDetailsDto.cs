@@ -38,5 +38,14 @@ namespace Cocorra.DAL.DTOS.ReportDto
         public bool IsMessageContextComplete { get; set; }
         /// <summary>Distinct users who reported the same text-room message.</summary>
         public int SameMessageReportCount { get; set; }
+        /// <summary>
+        /// False when the caller would be refused Warn/Mute/Ban/Dismiss on this report. Warn, Mute and Ban
+        /// also need a ReportedUserId; a room-only report can only be dismissed.
+        /// </summary>
+        public bool CanTakeAction { get; set; }
+        /// <summary>False when the caller would be refused a status change on this report.</summary>
+        public bool CanChangeStatus { get; set; }
+        /// <summary>Why CanTakeAction or CanChangeStatus is false; null when both are true.</summary>
+        public string? ActionBlockedReason { get; set; }
     }
 }

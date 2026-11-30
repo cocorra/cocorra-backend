@@ -21,6 +21,7 @@ namespace Cocorra.DAL.Repository.SupportRepository
         Task<Report?> GetReportByIdAsync(Guid reportId);
         Task<Report?> GetReportDetailsByIdAsync(Guid reportId);
         Task<Guid?> GetRoomHostIdAsync(Guid roomId);
+        Task<Dictionary<Guid, List<string>>> GetRoleNamesByUserIdsAsync(IReadOnlyCollection<Guid> userIds);
         Task<SupportTicket?> GetTicketByIdAsync(Guid ticketId);
         Task<SupportTicket?> GetTicketDetailsByIdAsync(Guid ticketId);
         Task<(int TotalCount, List<SupportTicket> Items)> GetPagedTicketsAsync(SupportTicketType? type, SupportTicketStatus? status, int pageNumber, int pageSize, bool excludeAdmins = false);
