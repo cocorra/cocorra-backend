@@ -86,14 +86,14 @@ namespace Cocorra.BLL.Services.AdminService
             if (!AuditReasonValidator.TryValidateRequired(reason, out var normalizedReason, out var reasonError))
                 return StatusChangeResponse.From(BadRequest<string>(reasonError));
 
-            if (!Enum.IsDefined(typeof(UserStatus), newStatus))
+            if (!IsAssignableStatus(newStatus))
                 return StatusChangeResponse.From(BadRequest<string>("Invalid status value."));
 
             if (userId == actorUserId)
                 return StatusChangeResponse.From(BadRequest<string>("You cannot change your own status."));
 
             var user = await _userManager.FindByIdAsync(userId.ToString());
-            if (user == null)
+            if (user == null || user.Status == UserStatus.Deleted)
                 return StatusChangeResponse.From(NotFound<string>(UserNotFoundMessage));
 
             var targetRoles = (await _userManager.GetRolesAsync(user)) ?? Array.Empty<string>();
@@ -132,6 +132,11 @@ namespace Cocorra.BLL.Services.AdminService
                 Success($"User status changed from {transition.OldStatus} to {transition.NewStatus}"),
                 transition.ShouldRevokeSession);
         }
+
+        // Deleted is reached only through account deletion, which also erases the account's data;
+        // setting it here would leave a "deleted" account with its PII intact.
+        private static bool IsAssignableStatus(UserStatus status) =>
+            Enum.IsDefined(typeof(UserStatus), status) && status != UserStatus.Deleted;
 
         private StatusChangeResponse? ValidateStatusChangePermission(
             ApplicationUser user,
@@ -420,7 +425,7 @@ namespace Cocorra.BLL.Services.AdminService
             if (model?.UserIds == null || model.UserIds.Count == 0)
                 return BadRequest<BulkChangeStatusResultDto>("At least one user id is required.");
 
-            if (!model.NewStatus.HasValue || !Enum.IsDefined(typeof(UserStatus), model.NewStatus.Value))
+            if (!model.NewStatus.HasValue || !IsAssignableStatus(model.NewStatus.Value))
                 return BadRequest<BulkChangeStatusResultDto>("Invalid status value.");
 
             var newStatus = model.NewStatus.Value;
@@ -593,7 +598,7 @@ namespace Cocorra.BLL.Services.AdminService
 
         public async Task<Response<DashboardStatsDto>> GetDashboardStatsAsync(bool callerIsAdmin)
         {
-            var query = _context.Users.AsNoTracking();
+            var query = _context.Users.AsNoTracking().Where(u => u.Status != UserStatus.Deleted);
 
             if (!callerIsAdmin)
             {
@@ -714,7 +719,7 @@ namespace Cocorra.BLL.Services.AdminService
             var query = _context.Users.AsNoTracking();
             query = model.TargetStatus.HasValue
                 ? query.Where(u => u.Status == model.TargetStatus.Value)
-                : query.Where(u => u.Status != UserStatus.Banned && u.Status != UserStatus.Rejected);
+                : query.Where(u => u.Status != UserStatus.Banned && u.Status != UserStatus.Rejected && u.Status != UserStatus.Deleted);
 
             var targetUsers = await query
                 .Select(u => new { u.Id, u.FcmToken })

@@ -1,14 +1,17 @@
 using System;
 using Microsoft.Data.SqlClient;
-using Microsoft.EntityFrameworkCore;
 
 namespace Cocorra.BLL.Services.ContentModeration
 {
     internal static class DbConstraintChecks
     {
-        public static bool IsUniqueViolation(DbUpdateException ex)
+        /// <summary>
+        /// Accepts a <c>DbUpdateException</c> from SaveChanges as well as the raw provider exception
+        /// that <c>ExecuteUpdate</c> throws.
+        /// </summary>
+        public static bool IsUniqueViolation(Exception ex)
         {
-            for (var current = ex.InnerException; current is not null; current = current.InnerException)
+            for (Exception? current = ex; current is not null; current = current.InnerException)
             {
                 if (current is SqlException sqlEx)
                     return sqlEx.Number is 2601 or 2627;

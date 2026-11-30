@@ -48,6 +48,7 @@ using Cocorra.BLL.Services.EventTracking;
 using Cocorra.BLL.Services.Analytics;
 using Cocorra.BLL.Services.TextRooms;
 using Cocorra.BLL.Services.ContentModeration;
+using Cocorra.BLL.Services.RecycleBin;
 using Amazon.S3;
 using Google.Apis.Auth.OAuth2;
 using Microsoft.Extensions.Options;
@@ -215,6 +216,8 @@ builder.Services.AddScoped<IRoomRepository, RoomRepository>();
 builder.Services.AddScoped<IRoomService, RoomService>();
 builder.Services.AddSingleton<Cocorra.API.Hubs.IStaffConnectionRevoker, Cocorra.API.Hubs.StaffConnectionRevoker>();
 builder.Services.AddScoped<IAuthServices, AuthServices>();
+builder.Services.AddScoped<Cocorra.BLL.Services.AccountDeletion.IAccountDeletionService, Cocorra.BLL.Services.AccountDeletion.AccountDeletionService>();
+builder.Services.AddScoped<Cocorra.BLL.Services.RealTimeNotifier.IUserSessionTerminator, Cocorra.API.Services.SignalRSessionTerminator>();
 builder.Services.AddScoped<IAdminService, AdminService>();
 builder.Services.AddScoped<IRolesService, RolesService>();
 builder.Services.AddScoped<Cocorra.BLL.Services.VoiceReviewService.IVoiceReviewService, Cocorra.BLL.Services.VoiceReviewService.VoiceReviewService>();
@@ -229,6 +232,7 @@ builder.Services.AddTextRoomEngine();
 builder.Services.AddTextRoomBackgroundJobs();
 builder.Services.AddContentModeration();
 builder.Services.AddContentModerationBackgroundJobs();
+builder.Services.AddRecycleBin();
 builder.Services.AddScoped<ITextRoomBroadcaster, Cocorra.API.Services.SignalRTextRoomBroadcaster>();
 builder.Services.AddScoped<IMessageRepository, MessageRepository>();
 builder.Services.AddScoped<IUploadImage, UploadImage>();
@@ -524,32 +528,9 @@ builder.Services.AddAuthentication(options =>
         OnTokenValidated = async context =>
         {
             var userManager = context.HttpContext.RequestServices.GetRequiredService<UserManager<ApplicationUser>>();
-            var userId = context.Principal?.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-
-            if (!string.IsNullOrEmpty(userId))
-            {
-                var user = await userManager.FindByIdAsync(userId);
-                if (user == null)
-                {
-                    context.Fail("User no longer exists.");
-                    return;
-                }
-
-                if (await userManager.IsLockedOutAsync(user))
-                {
-                    context.Fail("User is locked out.");
-                    return;
-                }
-
-                // Reject tokens issued before the last password reset/change (the security stamp
-                // rotates on both). Tokens without the claim predate it and are still accepted;
-                // they expire within a day of this check shipping.
-                var stampClaim = context.Principal?.FindFirst(SecurityStampClaim.Type)?.Value;
-                if (stampClaim != null && !SecurityStampClaim.Matches(user.SecurityStamp, stampClaim))
-                {
-                    context.Fail("Token was issued before the last password change.");
-                }
-            }
+            var rejection = await Cocorra.API.Authorization.TokenSessionValidator.GetRejectionReasonAsync(userManager, context.Principal);
+            if (rejection != null)
+                context.Fail(rejection);
         }
     };
 });

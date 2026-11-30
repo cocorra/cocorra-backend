@@ -25,7 +25,7 @@ namespace Cocorra.DAL.Repository.UserRepository
             int pageSize,
             bool excludeAdmins = false)
         {
-            var query = _dbContext.Users.AsNoTracking().AsQueryable();
+            var query = _dbContext.Users.AsNoTracking().Where(u => u.Status != UserStatus.Deleted);
 
             if (excludeAdmins)
             {

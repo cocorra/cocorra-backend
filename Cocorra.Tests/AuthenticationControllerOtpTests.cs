@@ -1,3 +1,4 @@
+using Cocorra.BLL.Services.AccountDeletion;
 using System;
 using System.Linq;
 using System.Net;
@@ -21,7 +22,7 @@ public class AuthenticationControllerOtpTests
 
     private AuthenticationController CreateController()
     {
-        return new AuthenticationController(_authServicesMock.Object, _otpServiceMock.Object);
+        return new AuthenticationController(_authServicesMock.Object, _otpServiceMock.Object, new Mock<IAccountDeletionService>().Object);
     }
 
     // ── Attribute Reflection Tests ──────────────────────────────────────────

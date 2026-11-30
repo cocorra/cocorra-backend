@@ -75,7 +75,7 @@ namespace Cocorra.BLL.Services.FriendService
                 return BadRequest<string>("You cannot send a friend request to yourself.");
 
             var targetUser = await _userManager.FindByIdAsync(targetUserId.ToString());
-            if (targetUser == null) return NotFound<string>("Target user not found.");
+            if (targetUser == null || targetUser.Status == UserStatus.Deleted) return NotFound<string>("Target user not found.");
 
             var currentUser = await _userManager.FindByIdAsync(currentUserId.ToString());
 

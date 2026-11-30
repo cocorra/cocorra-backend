@@ -12,7 +12,6 @@ using Cocorra.BLL.Services.BlockedDevicesService;
 using Cocorra.BLL.Services.Email;
 using Cocorra.BLL.Services.EventTracking;
 using Cocorra.BLL.Services.OTPService;
-using Cocorra.BLL.Services.RoomService;
 using Cocorra.BLL.Services.Upload;
 using Cocorra.DAL.Data;
 using Cocorra.DAL.DTOS.Auth;
@@ -40,7 +39,6 @@ public class AuthServicesTests : IDisposable
     private readonly Mock<IUploadImage> _uploadImageMock = new();
     private readonly Mock<IRoomRepository> _roomRepoMock = new();
     private readonly Mock<IEventTracker> _eventTrackerMock = new();
-    private readonly Mock<IRoomService> _roomServiceMock = new();
     private readonly Mock<IBlockedDevicesService> _blockedDevicesServiceMock = new();
     private readonly IOtpAttemptLimiter _otpAttemptLimiter = new OtpAttemptLimiter(new MemoryCache(new MemoryCacheOptions()));
     private const string TestOtpHmacKey = "test-only-otp-hmac-key-at-least-32-chars";
@@ -102,7 +100,6 @@ public class AuthServicesTests : IDisposable
             db,
             _roomRepoMock.Object,
             _eventTrackerMock.Object,
-            _roomServiceMock.Object,
             _blockedDevicesServiceMock.Object,
             _otpAttemptLimiter,
             _otpCodes
@@ -403,33 +400,6 @@ public class AuthServicesTests : IDisposable
     }
 
     [Fact]
-    public async Task DeleteAccountAsync_UserNotFound_ReturnsBadRequest()
-    {
-        var (service, _, _, _) = CreateService();
-        var result = await service.DeleteAccountAsync(Guid.NewGuid());
-
-        Assert.False(result.Succeeded);
-        Assert.Equal(HttpStatusCode.BadRequest, result.StatusCode);
-        Assert.Equal("User not found.", result.Message);
-    }
-
-    [Fact]
-    public async Task DeleteAccountAsync_ValidUser_DeletesUser()
-    {
-        var (service, userMgr, _, _) = CreateService();
-        var user = new ApplicationUser { UserName = "del@test.com", Email = "del@test.com" };
-        await userMgr.CreateAsync(user, "Password123");
-
-        var result = await service.DeleteAccountAsync(user.Id);
-
-        Assert.True(result.Succeeded);
-        Assert.Equal("Account deleted successfully.", result.Data);
-
-        var deleted = await userMgr.FindByIdAsync(user.Id.ToString());
-        Assert.Null(deleted);
-    }
-
-    [Fact]
     public async Task RevokeTokenAsync_UserNotFound_ReturnsBadRequest()
     {
         var (service, _, _, _) = CreateService();
@@ -464,66 +434,6 @@ public class AuthServicesTests : IDisposable
     }
 
     [Fact]
-    public async Task DeleteAccountWithCredentialsAsync_UnknownEmail_ReturnsGenericError()
-    {
-        var (service, _, _, _) = CreateService();
-
-        var result = await service.DeleteAccountWithCredentialsAsync("missing@cocorra.com", "Password123");
-
-        Assert.False(result.Succeeded);
-        Assert.Equal(HttpStatusCode.BadRequest, result.StatusCode);
-        Assert.Equal(AuthServices.DeleteAccountInvalidCredentialsMessage, result.Message);
-    }
-
-    [Fact]
-    public async Task DeleteAccountWithCredentialsAsync_WrongPassword_ReturnsGenericErrorAndKeepsUser()
-    {
-        var (service, userMgr, _, _) = CreateService();
-        var user = new ApplicationUser { UserName = "keep@cocorra.com", Email = "keep@cocorra.com", EmailConfirmed = true, Status = UserStatus.Active };
-        await userMgr.CreateAsync(user, "Password123");
-
-        var result = await service.DeleteAccountWithCredentialsAsync("keep@cocorra.com", "WrongPassword");
-
-        Assert.False(result.Succeeded);
-        Assert.Equal(HttpStatusCode.BadRequest, result.StatusCode);
-        Assert.Equal(AuthServices.DeleteAccountInvalidCredentialsMessage, result.Message);
-        Assert.NotNull(await userMgr.FindByEmailAsync("keep@cocorra.com"));
-    }
-
-    [Fact]
-    public async Task DeleteAccountWithCredentialsAsync_LockedOutUser_ReturnsForbiddenAndKeepsUser()
-    {
-        var (service, userMgr, _, _) = CreateService();
-        var user = new ApplicationUser { UserName = "banned@cocorra.com", Email = "banned@cocorra.com", EmailConfirmed = true, Status = UserStatus.Banned };
-        await userMgr.CreateAsync(user, "Password123");
-        await userMgr.SetLockoutEnabledAsync(user, true);
-        await userMgr.SetLockoutEndDateAsync(user, DateTimeOffset.MaxValue);
-
-        var result = await service.DeleteAccountWithCredentialsAsync("banned@cocorra.com", "Password123");
-
-        Assert.False(result.Succeeded);
-        Assert.Equal(HttpStatusCode.Forbidden, result.StatusCode);
-        Assert.NotNull(await userMgr.FindByEmailAsync("banned@cocorra.com"));
-    }
-
-    [Fact]
-    public async Task DeleteAccountWithCredentialsAsync_LockedOutUserWrongPassword_ReturnsGenericErrorNotForbidden()
-    {
-        var (service, userMgr, _, _) = CreateService();
-        var user = new ApplicationUser { UserName = "banned2@cocorra.com", Email = "banned2@cocorra.com", EmailConfirmed = true, Status = UserStatus.Banned };
-        await userMgr.CreateAsync(user, "Password123");
-        await userMgr.SetLockoutEnabledAsync(user, true);
-        await userMgr.SetLockoutEndDateAsync(user, DateTimeOffset.MaxValue);
-
-        var result = await service.DeleteAccountWithCredentialsAsync("banned2@cocorra.com", "WrongPassword");
-
-        Assert.False(result.Succeeded);
-        Assert.Equal(HttpStatusCode.BadRequest, result.StatusCode);
-        Assert.Equal(AuthServices.DeleteAccountInvalidCredentialsMessage, result.Message);
-        Assert.NotNull(await userMgr.FindByEmailAsync("banned2@cocorra.com"));
-    }
-
-    [Fact]
     public async Task LoginAsync_LockedOutUserWrongPassword_ReturnsSameErrorAsUnknownEmail()
     {
         var (service, userMgr, _, _) = CreateService();
@@ -554,19 +464,6 @@ public class AuthServicesTests : IDisposable
 
         Assert.False(result.Succeeded);
         Assert.Equal(HttpStatusCode.Forbidden, result.StatusCode);
-    }
-
-    [Fact]
-    public async Task DeleteAccountWithCredentialsAsync_ValidCredentials_DeletesUser()
-    {
-        var (service, userMgr, _, _) = CreateService();
-        var user = new ApplicationUser { UserName = "gone@cocorra.com", Email = "gone@cocorra.com", EmailConfirmed = true, Status = UserStatus.Active };
-        await userMgr.CreateAsync(user, "Password123");
-
-        var result = await service.DeleteAccountWithCredentialsAsync("gone@cocorra.com", "Password123");
-
-        Assert.True(result.Succeeded, result.Message);
-        Assert.Null(await userMgr.FindByEmailAsync("gone@cocorra.com"));
     }
 
     [Theory]

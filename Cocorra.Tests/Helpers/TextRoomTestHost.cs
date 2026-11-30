@@ -9,6 +9,7 @@ using Cocorra.BLL.Services.AuditLogs;
 using Cocorra.BLL.Services.ChatService;
 using Cocorra.BLL.Services.ContentModeration;
 using Cocorra.BLL.Services.EventTracking;
+using Cocorra.BLL.Services.RecycleBin;
 using Cocorra.BLL.Services.TextRooms;
 using Cocorra.DAL.Data;
 using Cocorra.DAL.DTOS.LogsDto;
@@ -67,6 +68,7 @@ namespace Cocorra.Tests.Helpers
 
             services.AddTextRoomEngine();
             services.AddContentModeration();
+            services.AddRecycleBin();
 
             configure?.Invoke(services);
 

@@ -10,7 +10,7 @@ using Microsoft.AspNetCore.SignalR;
 namespace Cocorra.API.Hubs
 {
     [Authorize]
-    public class SupportHub : Hub
+    public class SupportHub : UserTrackingHub
     {
         public const string AdminsGroup = "Admins";
         public const string SupportAdminsGroup = "SupportAdmins";

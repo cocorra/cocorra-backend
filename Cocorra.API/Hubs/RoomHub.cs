@@ -16,7 +16,7 @@ using Cocorra.DAL.Models;
 namespace Cocorra.API.Hubs
 {
     [Authorize]
-    public class RoomHub : Hub
+    public class RoomHub : UserTrackingHub
     {
         private readonly IRoomRepository _roomRepo;
         private readonly IRoomService _roomService;

@@ -3,7 +3,7 @@ using Cocorra.DAL.Enums;
 
 namespace Cocorra.DAL.Models
 {
-    public class WordDictionaryEntry : BaseEntity
+    public class WordDictionaryEntry : BaseEntity, ISoftDeletable
     {
         /// <summary>As the admin typed it.</summary>
         public string Term { get; set; } = string.Empty;
@@ -26,5 +26,13 @@ namespace Cocorra.DAL.Models
         public Guid? CreatedById { get; set; }
 
         public Guid? UpdatedById { get; set; }
+
+        public bool IsDeleted { get; set; }
+
+        public DateTime? DeletedAt { get; set; }
+
+        public Guid? DeletedById { get; set; }
+
+        public string? DeleteReason { get; set; }
     }
 }

@@ -3,7 +3,7 @@ using System.Collections.Generic;
 
 namespace Cocorra.DAL.Models
 {
-    public class TextRoomSchedule : BaseEntity
+    public class TextRoomSchedule : BaseEntity, ISoftDeletable
     {
         public string Name { get; set; } = string.Empty;
 
@@ -33,5 +33,13 @@ namespace Cocorra.DAL.Models
         public DateTime? LastSpawnAt { get; set; }
 
         public Guid? CreatedById { get; set; }
+
+        public bool IsDeleted { get; set; }
+
+        public DateTime? DeletedAt { get; set; }
+
+        public Guid? DeletedById { get; set; }
+
+        public string? DeleteReason { get; set; }
     }
 }

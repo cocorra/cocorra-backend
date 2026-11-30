@@ -12,6 +12,7 @@ namespace Cocorra.DAL.Models
         public const string UserDeviceAndEmailBlocked = "User.DeviceAndEmailBlocked";
         public const string UserRolesChanged = "User.RolesChanged";
         public const string UserCreatedWithRole = "User.CreatedWithRole";
+        public const string UserAccountDeleted = "User.AccountDeleted";
         public const string NotificationBroadcastSent = "Notification.BroadcastSent";
         public const string RoleDisplayNameChanged = "Role.DisplayNameChanged";
         // A presigned URL to a private file was handed to a staff member. Details list each file.
@@ -57,12 +58,17 @@ namespace Cocorra.DAL.Models
         // A staff member opened the ±N transcript attached to a report.
         public const string ReportContextViewed = "Report.ContextViewed";
 
+        // EntityType/EntityId name the item; Details keep its title, since a purged row is gone.
+        public const string RecycleBinRestored = "RecycleBin.Restored";
+        public const string RecycleBinPurged = "RecycleBin.Purged";
+
         public static readonly IReadOnlySet<string> All = new HashSet<string>
         {
             UserStatusChanged,
             UserDeviceAndEmailBlocked,
             UserRolesChanged,
             UserCreatedWithRole,
+            UserAccountDeleted,
             NotificationBroadcastSent,
             RoleDisplayNameChanged,
             VoiceUrlIssued,
@@ -94,7 +100,9 @@ namespace Cocorra.DAL.Models
             TextRoomUserMuted,
             TextRoomUserKicked,
             WordDictionaryChanged,
-            ReportContextViewed
+            ReportContextViewed,
+            RecycleBinRestored,
+            RecycleBinPurged
         };
     }
 

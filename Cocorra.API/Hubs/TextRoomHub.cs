@@ -12,7 +12,7 @@ using Microsoft.AspNetCore.SignalR;
 namespace Cocorra.API.Hubs
 {
     [Authorize]
-    public sealed class TextRoomHub : Hub
+    public sealed class TextRoomHub : UserTrackingHub
     {
         public const string StaffMonitorGroup = "text-room-staff";
 

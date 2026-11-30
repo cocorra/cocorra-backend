@@ -1,4 +1,5 @@
 using Cocorra.API.Extensions;
+using Cocorra.BLL.Services.AccountDeletion;
 using Cocorra.BLL.DTOS.Auth;
 using Cocorra.BLL.Services.Auth;
 using Cocorra.BLL.Services.OTPService;
@@ -19,11 +20,13 @@ namespace Cocorra.API.Controllers
     {
         private readonly IAuthServices _authServices;
         private readonly IOTPService _otpService;
+        private readonly IAccountDeletionService _accountDeletion;
 
-        public AuthenticationController(IAuthServices authServices, IOTPService otpService)
+        public AuthenticationController(IAuthServices authServices, IOTPService otpService, IAccountDeletionService accountDeletion)
         {
             _otpService = otpService;
             _authServices = authServices;
+            _accountDeletion = accountDeletion;
         }
 
         // Rate limited like the OTP endpoints: the duplicate-email reply reveals which emails are
@@ -171,7 +174,7 @@ namespace Cocorra.API.Controllers
             var userIdString = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
             if (!Guid.TryParse(userIdString, out Guid userId)) return Unauthorized();
 
-            var result = await _authServices.DeleteAccountAsync(userId);
+            var result = await _accountDeletion.DeleteOwnAccountAsync(userId);
             return StatusCode((int)result.StatusCode, result);
         }
 
@@ -182,7 +185,7 @@ namespace Cocorra.API.Controllers
         {
             if (!ModelState.IsValid) return BadRequest(ModelState);
 
-            var result = await _authServices.DeleteAccountWithCredentialsAsync(dto.Email!, dto.Password!);
+            var result = await _accountDeletion.DeleteWithCredentialsAsync(dto.Email!, dto.Password!);
             return StatusCode((int)result.StatusCode, result);
         }
 
