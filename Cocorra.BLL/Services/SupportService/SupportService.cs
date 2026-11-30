@@ -33,6 +33,8 @@ namespace Cocorra.BLL.Services.SupportService
         private const string StaffTargetDenialMessage = "Moderators cannot take actions against staff accounts.";
         private const string VoiceVerificationTargetDenialMessage = "Moderators cannot take actions against accounts in voice verification.";
         private const string AdminTargetDenialMessage = "Cannot take disciplinary actions on an Admin account.";
+        private const string RejectedTargetDenialMessage = "Only an Admin can take actions against a rejected account.";
+        private const string AccountDeletedMessage = "User account has already been deleted.";
 
         private readonly ISupportRepository _supportRepo;
         private readonly IUploadImage _uploadImage;
@@ -311,6 +313,9 @@ namespace Cocorra.BLL.Services.SupportService
             var isOpen = report.StatusCode == ReportStatus.Open;
             var canTakeAction = isOpen && targetDenial is null;
             var canChangeStatus = callerIsAdmin || targetDenial is null;
+            var canSanctionUser = canTakeAction
+                && report.ReportedUser is not null
+                && report.ReportedUser.Status != UserStatus.Deleted;
 
             return new ReportDetailsDto
             {
@@ -355,6 +360,7 @@ namespace Cocorra.BLL.Services.SupportService
                     : 0,
                 CanTakeAction = canTakeAction,
                 CanChangeStatus = canChangeStatus,
+                CanSanctionUser = canSanctionUser,
                 ActionBlockedReason = DescribeBlockedReason(targetDenial, isOpen, canChangeStatus)
             };
         }
@@ -605,6 +611,9 @@ namespace Cocorra.BLL.Services.SupportService
             if (targetStatus is UserStatus.Pending or UserStatus.ReRecord)
                 return VoiceVerificationTargetDenialMessage;
 
+            if (targetStatus == UserStatus.Rejected)
+                return RejectedTargetDenialMessage;
+
             return null;
         }
 
@@ -640,6 +649,13 @@ namespace Cocorra.BLL.Services.SupportService
             if (denial != null)
             {
                 return denial;
+            }
+
+            // A deleted account is a tombstone: sanctioning it would flip it back to Banned or notify nobody.
+            // Dismissing the report stays allowed so it can still be closed.
+            if (dto.Action != AdminReportAction.RejectReport && reportedUser?.Status == UserStatus.Deleted)
+            {
+                return Conflict<string>(AccountDeletedMessage);
             }
 
             switch (dto.Action)

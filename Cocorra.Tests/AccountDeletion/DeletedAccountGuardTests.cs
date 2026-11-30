@@ -201,7 +201,8 @@ public sealed class DeletedAccountGuardTests : IDisposable
         var bulk = await service.BulkChangeUserStatusAsync(
             new BulkChangeStatusDto { UserIds = new List<Guid> { active.Id }, NewStatus = UserStatus.Deleted, Reason = "Deleting by hand" }, Guid.NewGuid());
 
-        Assert.Equal(HttpStatusCode.NotFound, resurrect.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, resurrect.StatusCode);
+        Assert.Equal("User account has already been deleted.", resurrect.Message);
         Assert.Equal(HttpStatusCode.BadRequest, handSet.StatusCode);
         Assert.Equal("Invalid status value.", handSet.Message);
         Assert.Equal(HttpStatusCode.BadRequest, bulk.StatusCode);

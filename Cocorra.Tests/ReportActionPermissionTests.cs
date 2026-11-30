@@ -37,6 +37,8 @@ public class ReportActionPermissionTests : IDisposable
     private const string StaffDenialMessage = "Moderators cannot take actions against staff accounts.";
     private const string VoiceVerificationDenialMessage = "Moderators cannot take actions against accounts in voice verification.";
     private const string AdminDenialMessage = "Cannot take disciplinary actions on an Admin account.";
+    private const string RejectedDenialMessage = "Only an Admin can take actions against a rejected account.";
+    private const string AccountDeletedMessage = "User account has already been deleted.";
     private const string AlreadyHandledMessage = "This report has already been handled.";
     private const string InvalidReasonMessage = "A reason between 3 and 1000 characters is required.";
     private const string InvalidStatusMessage = "Invalid report status. Allowed values: Open, Resolved, Rejected.";
@@ -251,6 +253,20 @@ public class ReportActionPermissionTests : IDisposable
         return await db.Reports.AsNoTracking().SingleAsync(r => r.Id == reportId);
     }
 
+    private async Task<ApplicationUser> ReadUserAsync(Guid userId, IServiceProvider? provider = null)
+    {
+        using var scope = (provider ?? _services).CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        return await db.Users.AsNoTracking().SingleAsync(u => u.Id == userId);
+    }
+
+    private async Task<List<Notification>> ReadNotificationsAsync(Guid userId, IServiceProvider? provider = null)
+    {
+        using var scope = (provider ?? _services).CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        return await db.Notifications.AsNoTracking().Where(n => n.UserId == userId).ToListAsync();
+    }
+
     public static TheoryData<string[], UserStatus, bool, string> ModeratorForbiddenStatusTargets => new()
     {
         { new[] { AppRoles.Moderator }, UserStatus.Active, false, StaffDenialMessage },
@@ -259,7 +275,8 @@ public class ReportActionPermissionTests : IDisposable
         { new[] { AppRoles.Moderator, AppRoles.Coach }, UserStatus.Active, false, StaffDenialMessage },
         { new[] { AppRoles.Moderator }, UserStatus.Active, true, StaffDenialMessage },
         { new[] { AppRoles.User }, UserStatus.Pending, false, VoiceVerificationDenialMessage },
-        { new[] { AppRoles.User }, UserStatus.ReRecord, false, VoiceVerificationDenialMessage }
+        { new[] { AppRoles.User }, UserStatus.ReRecord, false, VoiceVerificationDenialMessage },
+        { new[] { AppRoles.User }, UserStatus.Rejected, false, RejectedDenialMessage }
     };
 
     [Theory]
@@ -432,6 +449,7 @@ public class ReportActionPermissionTests : IDisposable
         { new[] { AppRoles.Moderator, AppRoles.Coach }, UserStatus.Active },
         { new[] { AppRoles.User }, UserStatus.Pending },
         { new[] { AppRoles.User }, UserStatus.ReRecord },
+        { new[] { AppRoles.User }, UserStatus.Rejected },
         { new[] { AppRoles.Admin }, UserStatus.Active }
     };
 
@@ -609,6 +627,8 @@ public class ReportActionPermissionTests : IDisposable
         var multiRoleStaff = await CreateUserWithRolesAsync(new[] { AppRoles.Moderator, AppRoles.Coach }, "multistaff", UserStatus.Active);
         var pendingTarget = await CreateUserWithRoleAsync(AppRoles.User, "pendingtarget", UserStatus.Pending);
         var reRecordTarget = await CreateUserWithRoleAsync(AppRoles.User, "rerecordtarget", UserStatus.ReRecord);
+        var rejectedTarget = await CreateUserWithRoleAsync(AppRoles.User, "rejectedtarget", UserStatus.Rejected);
+        var deletedTarget = await CreateUserWithRoleAsync(AppRoles.User, "deletedtarget", UserStatus.Deleted);
         var adminTarget = await CreateUserWithRoleAsync(AppRoles.Admin, "admintarget", UserStatus.Active);
         var room = await SeedRoomAsync(plainActive.Id, "Public Lounge");
 
@@ -619,6 +639,8 @@ public class ReportActionPermissionTests : IDisposable
         var staffResolvedReport = await SeedReportAsync(reporter.Id, moderatorTarget.Id, statusCode: ReportStatus.Resolved);
         var pendingReport = await SeedReportAsync(reporter.Id, pendingTarget.Id);
         var reRecordReport = await SeedReportAsync(reporter.Id, reRecordTarget.Id);
+        var rejectedReport = await SeedReportAsync(reporter.Id, rejectedTarget.Id);
+        var deletedOpenReport = await SeedReportAsync(reporter.Id, deletedTarget.Id);
         var plainOpenReport = await SeedReportAsync(reporter.Id, plainActive.Id);
         var plainResolvedReport = await SeedReportAsync(reporter.Id, plainActive.Id, statusCode: ReportStatus.Resolved);
         var roomOnlyOpenReport = await SeedReportAsync(reporter.Id, reportedUserId: null, reportedRoomId: room.Id);
@@ -638,16 +660,18 @@ public class ReportActionPermissionTests : IDisposable
                 var byId = page.Data!.ToDictionary(r => r.Id);
                 Assert.DoesNotContain(adminTargetReport.Id, byId.Keys);
 
-                AssertFlags(byId[staffModReport.Id], false, false, StaffDenialMessage);
-                AssertFlags(byId[staffCoachReport.Id], false, false, StaffDenialMessage);
-                AssertFlags(byId[staffReviewerReport.Id], false, false, StaffDenialMessage);
-                AssertFlags(byId[multiRoleReport.Id], false, false, StaffDenialMessage);
-                AssertFlags(byId[staffResolvedReport.Id], false, false, StaffDenialMessage);
-                AssertFlags(byId[pendingReport.Id], false, false, VoiceVerificationDenialMessage);
-                AssertFlags(byId[reRecordReport.Id], false, false, VoiceVerificationDenialMessage);
-                AssertFlags(byId[plainOpenReport.Id], true, true, null);
-                AssertFlags(byId[plainResolvedReport.Id], false, true, AlreadyHandledMessage);
-                AssertFlags(byId[roomOnlyOpenReport.Id], true, true, null);
+                AssertFlags(byId[staffModReport.Id], false, false, StaffDenialMessage, false);
+                AssertFlags(byId[staffCoachReport.Id], false, false, StaffDenialMessage, false);
+                AssertFlags(byId[staffReviewerReport.Id], false, false, StaffDenialMessage, false);
+                AssertFlags(byId[multiRoleReport.Id], false, false, StaffDenialMessage, false);
+                AssertFlags(byId[staffResolvedReport.Id], false, false, StaffDenialMessage, false);
+                AssertFlags(byId[pendingReport.Id], false, false, VoiceVerificationDenialMessage, false);
+                AssertFlags(byId[reRecordReport.Id], false, false, VoiceVerificationDenialMessage, false);
+                AssertFlags(byId[rejectedReport.Id], false, false, RejectedDenialMessage, false);
+                AssertFlags(byId[deletedOpenReport.Id], true, true, null, false);
+                AssertFlags(byId[plainOpenReport.Id], true, true, null, true);
+                AssertFlags(byId[plainResolvedReport.Id], false, true, AlreadyHandledMessage, false);
+                AssertFlags(byId[roomOnlyOpenReport.Id], true, true, null, false);
             }
         }
     }
@@ -660,6 +684,8 @@ public class ReportActionPermissionTests : IDisposable
         var staffTarget = await CreateUserWithRoleAsync(AppRoles.Moderator, "modtarget", UserStatus.Active);
         var multiRoleStaff = await CreateUserWithRolesAsync(new[] { AppRoles.Moderator, AppRoles.Coach }, "multistaff", UserStatus.Active);
         var pendingTarget = await CreateUserWithRoleAsync(AppRoles.User, "pendingtarget", UserStatus.Pending);
+        var rejectedTarget = await CreateUserWithRoleAsync(AppRoles.User, "rejectedtarget", UserStatus.Rejected);
+        var deletedTarget = await CreateUserWithRoleAsync(AppRoles.User, "deletedtarget", UserStatus.Deleted);
         var plainTarget = await CreateUserWithRoleAsync(AppRoles.User, "plaintarget", UserStatus.Active);
         var room = await SeedRoomAsync(plainTarget.Id, "Open Lounge");
 
@@ -668,6 +694,9 @@ public class ReportActionPermissionTests : IDisposable
         var staffOpenReport = await SeedReportAsync(reporter.Id, staffTarget.Id);
         var multiRoleStaffOpenReport = await SeedReportAsync(reporter.Id, multiRoleStaff.Id);
         var pendingOpenReport = await SeedReportAsync(reporter.Id, pendingTarget.Id);
+        var rejectedOpenReport = await SeedReportAsync(reporter.Id, rejectedTarget.Id);
+        var deletedOpenReport = await SeedReportAsync(reporter.Id, deletedTarget.Id);
+        var plainOpenReport = await SeedReportAsync(reporter.Id, plainTarget.Id);
         var plainResolvedReport = await SeedReportAsync(reporter.Id, plainTarget.Id, statusCode: ReportStatus.Resolved);
         var roomOnlyOpenReport = await SeedReportAsync(reporter.Id, reportedUserId: null, reportedRoomId: room.Id);
 
@@ -684,13 +713,16 @@ public class ReportActionPermissionTests : IDisposable
                 Assert.True(page.Succeeded);
                 var byId = page.Data!.ToDictionary(r => r.Id);
 
-                AssertFlags(byId[adminOpenReport.Id], false, true, AdminDenialMessage);
-                AssertFlags(byId[adminResolvedReport.Id], false, true, AlreadyHandledMessage);
-                AssertFlags(byId[staffOpenReport.Id], true, true, null);
-                AssertFlags(byId[multiRoleStaffOpenReport.Id], true, true, null);
-                AssertFlags(byId[pendingOpenReport.Id], true, true, null);
-                AssertFlags(byId[plainResolvedReport.Id], false, true, AlreadyHandledMessage);
-                AssertFlags(byId[roomOnlyOpenReport.Id], true, true, null);
+                AssertFlags(byId[adminOpenReport.Id], false, true, AdminDenialMessage, false);
+                AssertFlags(byId[adminResolvedReport.Id], false, true, AlreadyHandledMessage, false);
+                AssertFlags(byId[staffOpenReport.Id], true, true, null, true);
+                AssertFlags(byId[multiRoleStaffOpenReport.Id], true, true, null, true);
+                AssertFlags(byId[pendingOpenReport.Id], true, true, null, true);
+                AssertFlags(byId[rejectedOpenReport.Id], true, true, null, true);
+                AssertFlags(byId[deletedOpenReport.Id], true, true, null, false);
+                AssertFlags(byId[plainOpenReport.Id], true, true, null, true);
+                AssertFlags(byId[plainResolvedReport.Id], false, true, AlreadyHandledMessage, false);
+                AssertFlags(byId[roomOnlyOpenReport.Id], true, true, null, false);
             }
         }
     }
@@ -751,16 +783,16 @@ public class ReportActionPermissionTests : IDisposable
                 callerIsAdmin: false);
             var byId = list.Data!.ToDictionary(r => r.Id);
 
-            AssertFlags(byId[openOrphanId], true, true, null);
-            AssertFlags(byId[resolvedOrphanId], false, true, AlreadyHandledMessage);
+            AssertFlags(byId[openOrphanId], true, true, null, false);
+            AssertFlags(byId[resolvedOrphanId], false, true, AlreadyHandledMessage, false);
 
             var openDetail = await service.GetReportByIdAsync(openOrphanId, moderator.Id, callerIsAdmin: false);
             var resolvedDetail = await service.GetReportByIdAsync(resolvedOrphanId, moderator.Id, callerIsAdmin: false);
 
             Assert.True(openDetail.Succeeded);
-            AssertFlags(openDetail.Data!, true, true, null);
+            AssertFlags(openDetail.Data!, true, true, null, false);
             Assert.True(resolvedDetail.Succeeded);
-            AssertFlags(resolvedDetail.Data!, false, true, AlreadyHandledMessage);
+            AssertFlags(resolvedDetail.Data!, false, true, AlreadyHandledMessage, false);
         }
     }
 
@@ -777,17 +809,21 @@ public class ReportActionPermissionTests : IDisposable
         var multiStaff = await CreateUserWithRolesAsync(new[] { AppRoles.Moderator, AppRoles.Coach }, "multistaff", UserStatus.Active);
         var pendingTarget = await CreateUserWithRoleAsync(AppRoles.User, "pending", UserStatus.Pending);
         var reRecordTarget = await CreateUserWithRoleAsync(AppRoles.User, "rerecord", UserStatus.ReRecord);
+        var rejectedTarget = await CreateUserWithRoleAsync(AppRoles.User, "rejected", UserStatus.Rejected);
+        var deletedTarget = await CreateUserWithRoleAsync(AppRoles.User, "deleted", UserStatus.Deleted);
         var adminTarget = await CreateUserWithRoleAsync(AppRoles.Admin, "admintarget", UserStatus.Active);
         var room = await SeedRoomAsync(plainActive.Id, "Session Room");
 
-        await SeedReportAsync(reporter.Id, plainActive.Id);
-        await SeedReportAsync(reporter.Id, plainActive.Id, statusCode: ReportStatus.Resolved);
+        var plainOpenReport = await SeedReportAsync(reporter.Id, plainActive.Id);
+        var plainResolvedReport = await SeedReportAsync(reporter.Id, plainActive.Id, statusCode: ReportStatus.Resolved);
         await SeedReportAsync(reporter.Id, modTarget.Id);
         await SeedReportAsync(reporter.Id, coachTarget.Id);
         await SeedReportAsync(reporter.Id, multiStaff.Id);
         await SeedReportAsync(reporter.Id, pendingTarget.Id);
         await SeedReportAsync(reporter.Id, reRecordTarget.Id);
-        await SeedReportAsync(reporter.Id, reportedUserId: null, reportedRoomId: room.Id);
+        var rejectedReport = await SeedReportAsync(reporter.Id, rejectedTarget.Id);
+        var deletedReport = await SeedReportAsync(reporter.Id, deletedTarget.Id);
+        var roomOnlyReport = await SeedReportAsync(reporter.Id, reportedUserId: null, reportedRoomId: room.Id);
         var adminReport = await SeedReportAsync(reporter.Id, adminTarget.Id);
 
         var (scope, service, _, _) = CreateHarness();
@@ -799,6 +835,7 @@ public class ReportActionPermissionTests : IDisposable
 
             Assert.True(list.Succeeded);
             var listItems = list.Data!.ToList();
+            var detailsById = new Dictionary<Guid, ReportDetailsDto>();
 
             foreach (var listItem in listItems)
             {
@@ -808,16 +845,25 @@ public class ReportActionPermissionTests : IDisposable
                 Assert.NotNull(detail.Data);
                 Assert.Equal(listItem.CanTakeAction, detail.Data!.CanTakeAction);
                 Assert.Equal(listItem.CanChangeStatus, detail.Data.CanChangeStatus);
+                Assert.Equal(listItem.CanSanctionUser, detail.Data.CanSanctionUser);
                 Assert.Equal(listItem.ActionBlockedReason, detail.Data.ActionBlockedReason);
+                detailsById[listItem.Id] = detail.Data;
             }
+
+            AssertFlags(detailsById[plainOpenReport.Id], true, true, null, true);
+            AssertFlags(detailsById[plainResolvedReport.Id], false, true, AlreadyHandledMessage, false);
+            AssertFlags(detailsById[roomOnlyReport.Id], true, true, null, false);
+            AssertFlags(detailsById[deletedReport.Id], true, true, null, false);
 
             if (callerIsAdmin)
             {
+                AssertFlags(detailsById[rejectedReport.Id], true, true, null, true);
                 var adminListItem = Assert.Single(listItems, r => r.Id == adminReport.Id);
-                AssertFlags(adminListItem, false, true, AdminDenialMessage);
+                AssertFlags(adminListItem, false, true, AdminDenialMessage, false);
             }
             else
             {
+                AssertFlags(detailsById[rejectedReport.Id], false, false, RejectedDenialMessage, false);
                 Assert.DoesNotContain(listItems, r => r.Id == adminReport.Id);
                 var hiddenDetail = await service.GetReportByIdAsync(adminReport.Id, caller.Id, callerIsAdmin: false);
                 Assert.Equal(HttpStatusCode.NotFound, hiddenDetail.StatusCode);
@@ -828,7 +874,7 @@ public class ReportActionPermissionTests : IDisposable
     public static IEnumerable<object[]> FlagsNeverLieMatrix()
     {
         var callers = new[] { true, false };
-        var commonTargets = new[] { "PlainActive", "Moderator", "Coach", "Pending", "None" };
+        var commonTargets = new[] { "PlainActive", "Moderator", "Coach", "Pending", "Rejected", "Deleted", "None" };
         var statuses = new[] { ReportStatus.Open, ReportStatus.Resolved };
 
         foreach (var callerIsAdmin in callers)
@@ -860,6 +906,7 @@ public class ReportActionPermissionTests : IDisposable
 
         Guid? reportedUserId = null;
         Guid? reportedRoomId = null;
+        UserStatus? initialTargetStatus = null;
         if (targetKind == "None")
         {
             var host = await CreateUserWithRoleAsync(AppRoles.User, "roomhost");
@@ -873,14 +920,18 @@ public class ReportActionPermissionTests : IDisposable
                 "Moderator" => await CreateUserWithRoleAsync(AppRoles.Moderator, "mod", UserStatus.Active),
                 "Coach" => await CreateUserWithRoleAsync(AppRoles.Coach, "coach", UserStatus.Active),
                 "Pending" => await CreateUserWithRoleAsync(AppRoles.User, "pending", UserStatus.Pending),
+                "Rejected" => await CreateUserWithRoleAsync(AppRoles.User, "rejected", UserStatus.Rejected),
+                "Deleted" => await CreateUserWithRoleAsync(AppRoles.User, "deleted", UserStatus.Deleted),
                 "Admin" => await CreateUserWithRoleAsync(AppRoles.Admin, "admin", UserStatus.Active),
                 _ => throw new ArgumentOutOfRangeException(nameof(targetKind))
             };
             reportedUserId = target.Id;
+            initialTargetStatus = target.Status;
         }
 
         var reportForAction = await SeedReportAsync(reporter.Id, reportedUserId, statusCode: initialStatus, reportedRoomId: reportedRoomId);
         var reportForStatus = await SeedReportAsync(reporter.Id, reportedUserId, statusCode: initialStatus, reportedRoomId: reportedRoomId);
+        var reportForSanction = await SeedReportAsync(reporter.Id, reportedUserId, statusCode: initialStatus, reportedRoomId: reportedRoomId);
 
         ReportDetailsDto listedFlags;
         var (readScope, readService, _, _) = CreateHarness();
@@ -895,6 +946,7 @@ public class ReportActionPermissionTests : IDisposable
             Assert.True(detail.Succeeded);
             Assert.Equal(listedFlags.CanTakeAction, detail.Data!.CanTakeAction);
             Assert.Equal(listedFlags.CanChangeStatus, detail.Data.CanChangeStatus);
+            Assert.Equal(listedFlags.CanSanctionUser, detail.Data.CanSanctionUser);
             Assert.Equal(listedFlags.ActionBlockedReason, detail.Data.ActionBlockedReason);
 
             if (listedFlags.CanTakeAction && listedFlags.CanChangeStatus)
@@ -943,6 +995,35 @@ public class ReportActionPermissionTests : IDisposable
             listedFlags.CanChangeStatus ? nextStatus : initialStatus,
             persistedAfterStatus.StatusCode);
 
+        var (sanctionScope, sanctionService, _, _) = CreateHarness();
+        using (sanctionScope)
+        {
+            var sanctionResult = await sanctionService.TakeActionOnReportAsync(
+                reportForSanction.Id,
+                new TakeReportActionDto
+                {
+                    Action = AdminReportAction.BanUser,
+                    Reason = "Matrix ban verification"
+                },
+                caller.Id,
+                callerIsAdmin);
+
+            Assert.Equal(listedFlags.CanSanctionUser, sanctionResult.Succeeded);
+        }
+
+        var persistedAfterSanction = await ReadReportAsync(reportForSanction.Id);
+        Assert.Equal(
+            listedFlags.CanSanctionUser ? ReportStatus.Resolved : initialStatus,
+            persistedAfterSanction.StatusCode);
+
+        if (reportedUserId.HasValue)
+        {
+            var persistedTarget = await ReadUserAsync(reportedUserId.Value);
+            Assert.Equal(
+                listedFlags.CanSanctionUser ? UserStatus.Banned : initialTargetStatus!.Value,
+                persistedTarget.Status);
+        }
+
         var audits = await ReadAuditLogsAsync();
         Assert.Equal(
             listedFlags.CanTakeAction ? 1 : 0,
@@ -950,6 +1031,9 @@ public class ReportActionPermissionTests : IDisposable
         Assert.Equal(
             listedFlags.CanChangeStatus ? 1 : 0,
             audits.Count(a => a.Action == AuditActions.ReportStatusChanged && a.EntityId == reportForStatus.Id.ToString()));
+        Assert.Equal(
+            listedFlags.CanSanctionUser ? 1 : 0,
+            audits.Count(a => a.Action == AuditActions.ReportActionTaken && a.EntityId == reportForSanction.Id.ToString()));
     }
 
     public static TheoryData<string[], UserStatus, bool, string?> ReportTargetDenialReasonCases => new()
@@ -980,7 +1064,7 @@ public class ReportActionPermissionTests : IDisposable
         { Array.Empty<string>(), UserStatus.Pending, false, VoiceVerificationDenialMessage },
         { Array.Empty<string>(), UserStatus.ReRecord, false, VoiceVerificationDenialMessage },
         { new[] { AppRoles.User }, UserStatus.Active, false, null },
-        { new[] { AppRoles.User }, UserStatus.Rejected, false, null },
+        { new[] { AppRoles.User }, UserStatus.Rejected, false, RejectedDenialMessage },
         { new[] { AppRoles.User }, UserStatus.Banned, false, null },
         { new[] { AppRoles.User }, UserStatus.Deleted, false, null },
         { Array.Empty<string>(), UserStatus.Active, false, null }
@@ -1120,14 +1204,328 @@ public class ReportActionPermissionTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(AdminReportAction.WarnUser)]
+    [InlineData(AdminReportAction.Mute24h)]
+    [InlineData(AdminReportAction.BanUser)]
+    [InlineData(AdminReportAction.RejectReport)]
+    public async Task TakeActionOnReportAsync_ModeratorAgainstRejectedTarget_ReturnsForbiddenAndLeavesStateUntouched(
+        AdminReportAction action)
+    {
+        var reporter = await CreateUserWithRoleAsync(AppRoles.User, "reporter");
+        var target = await CreateUserWithRoleAsync(AppRoles.User, "rejectedtarget", UserStatus.Rejected);
+        var moderator = await CreateUserWithRoleAsync(AppRoles.Moderator, "mod");
+        var report = await SeedReportAsync(reporter.Id, target.Id);
+        var originalStamp = target.SecurityStamp;
+        var originalLockoutEnabled = target.LockoutEnabled;
+        var originalLockoutEnd = target.LockoutEnd;
+        var originalRefreshToken = target.RefreshToken;
+        var originalFcmToken = target.FcmToken;
+
+        var (scope, service, _, _) = CreateHarness();
+        using (scope)
+        {
+            var result = await service.TakeActionOnReportAsync(
+                report.Id,
+                new TakeReportActionDto
+                {
+                    Action = action,
+                    Reason = "Moderator attempted action on rejected account"
+                },
+                moderator.Id,
+                callerIsAdmin: false);
+
+            Assert.False(result.Succeeded);
+            Assert.Equal(HttpStatusCode.Forbidden, result.StatusCode);
+            Assert.Equal(RejectedDenialMessage, result.Message);
+        }
+
+        var persistedReport = await ReadReportAsync(report.Id);
+        Assert.Equal("Open", persistedReport.Status);
+        Assert.Equal(ReportStatus.Open, persistedReport.StatusCode);
+        Assert.Null(persistedReport.ResolvedAt);
+        Assert.Null(persistedReport.UpdatedAt);
+
+        var persistedTarget = await ReadUserAsync(target.Id);
+        Assert.Equal(UserStatus.Rejected, persistedTarget.Status);
+        Assert.Equal(originalStamp, persistedTarget.SecurityStamp);
+        Assert.Equal(originalLockoutEnabled, persistedTarget.LockoutEnabled);
+        Assert.Equal(originalLockoutEnd, persistedTarget.LockoutEnd);
+        Assert.Equal(originalRefreshToken, persistedTarget.RefreshToken);
+        Assert.Equal(originalFcmToken, persistedTarget.FcmToken);
+
+        Assert.Empty(await ReadNotificationsAsync(target.Id));
+        Assert.Empty(await ReadAuditLogsAsync());
+        _realTimeNotifierMock.Verify(
+            n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>()),
+            Times.Never);
+        _pushServiceMock.Verify(
+            p => p.SendPushNotificationAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, string>>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task TakeActionOnReportAsync_AdminWarnAgainstRejectedTarget_SucceedsResolvesReportAndWritesNotificationAndAudit()
+    {
+        var reporter = await CreateUserWithRoleAsync(AppRoles.User, "reporter");
+        var target = await CreateUserWithRoleAsync(AppRoles.User, "rejectedtarget", UserStatus.Rejected);
+        var admin = await CreateUserWithRoleAsync(AppRoles.Admin, "admin");
+        var report = await SeedReportAsync(reporter.Id, target.Id);
+
+        var (scope, service, _, _) = CreateHarness();
+        using (scope)
+        {
+            var result = await service.TakeActionOnReportAsync(
+                report.Id,
+                new TakeReportActionDto
+                {
+                    Action = AdminReportAction.WarnUser,
+                    Reason = "  Admin warning on rejected account  ",
+                    AdminNote = "Please follow community rules."
+                },
+                admin.Id,
+                callerIsAdmin: true);
+
+            Assert.True(result.Succeeded);
+            Assert.Equal(HttpStatusCode.OK, result.StatusCode);
+        }
+
+        var persistedReport = await ReadReportAsync(report.Id);
+        Assert.Equal("Resolved", persistedReport.Status);
+        Assert.Equal(ReportStatus.Resolved, persistedReport.StatusCode);
+        Assert.NotNull(persistedReport.ResolvedAt);
+        Assert.NotNull(persistedReport.UpdatedAt);
+
+        var persistedTarget = await ReadUserAsync(target.Id);
+        Assert.Equal(UserStatus.Rejected, persistedTarget.Status);
+
+        var notification = Assert.Single(await ReadNotificationsAsync(target.Id));
+        Assert.Equal(NotificationType.AdminWarning, notification.Type);
+        Assert.Equal(report.Id, notification.ReferenceId);
+        Assert.Equal("Please follow community rules.", notification.Message);
+
+        var audit = Assert.Single(await ReadAuditLogsAsync());
+        Assert.Equal(AuditActions.ReportActionTaken, audit.Action);
+        Assert.Equal(admin.Id, audit.ActorUserId);
+        Assert.Equal(target.Id, audit.TargetUserId);
+        Assert.Equal(report.Id.ToString(), audit.EntityId);
+        Assert.Equal("Open", audit.FromState);
+        Assert.Equal(nameof(AdminReportAction.WarnUser), audit.ToState);
+        Assert.Equal("Admin warning on rejected account", audit.Reason);
+    }
+
+    public static TheoryData<bool, AdminReportAction> DeletedTargetSanctionCases => new()
+    {
+        { true, AdminReportAction.WarnUser },
+        { true, AdminReportAction.Mute24h },
+        { true, AdminReportAction.BanUser },
+        { false, AdminReportAction.WarnUser },
+        { false, AdminReportAction.Mute24h },
+        { false, AdminReportAction.BanUser }
+    };
+
+    [Theory]
+    [MemberData(nameof(DeletedTargetSanctionCases))]
+    public async Task TakeActionOnReportAsync_SanctionOnDeletedTarget_ReturnsConflictAndLeavesStateUntouchedThenAllowsDismiss(
+        bool callerIsAdmin,
+        AdminReportAction sanctionAction)
+    {
+        var reporter = await CreateUserWithRoleAsync(AppRoles.User, "reporter");
+        var deletedTarget = await CreateUserWithRoleAsync(AppRoles.User, "deletedtarget", UserStatus.Deleted);
+        var caller = await CreateUserWithRoleAsync(callerIsAdmin ? AppRoles.Admin : AppRoles.Moderator, "caller");
+        var report = await SeedReportAsync(reporter.Id, deletedTarget.Id);
+        var originalStamp = deletedTarget.SecurityStamp;
+        var originalLockoutEnabled = deletedTarget.LockoutEnabled;
+        var originalLockoutEnd = deletedTarget.LockoutEnd;
+        var originalRefreshToken = deletedTarget.RefreshToken;
+        var originalFcmToken = deletedTarget.FcmToken;
+
+        var (sanctionScope, sanctionService, _, _) = CreateHarness();
+        using (sanctionScope)
+        {
+            var sanctionResult = await sanctionService.TakeActionOnReportAsync(
+                report.Id,
+                new TakeReportActionDto
+                {
+                    Action = sanctionAction,
+                    Reason = "Attempted sanction against deleted account"
+                },
+                caller.Id,
+                callerIsAdmin);
+
+            Assert.False(sanctionResult.Succeeded);
+            Assert.Equal(HttpStatusCode.Conflict, sanctionResult.StatusCode);
+            Assert.Equal(AccountDeletedMessage, sanctionResult.Message);
+        }
+
+        var reportAfterSanction = await ReadReportAsync(report.Id);
+        Assert.Equal("Open", reportAfterSanction.Status);
+        Assert.Equal(ReportStatus.Open, reportAfterSanction.StatusCode);
+        Assert.Null(reportAfterSanction.ResolvedAt);
+        Assert.Null(reportAfterSanction.UpdatedAt);
+
+        var userAfterSanction = await ReadUserAsync(deletedTarget.Id);
+        Assert.Equal(UserStatus.Deleted, userAfterSanction.Status);
+        Assert.Equal(originalStamp, userAfterSanction.SecurityStamp);
+        Assert.Equal(originalLockoutEnabled, userAfterSanction.LockoutEnabled);
+        Assert.Equal(originalLockoutEnd, userAfterSanction.LockoutEnd);
+        Assert.Equal(originalRefreshToken, userAfterSanction.RefreshToken);
+        Assert.Equal(originalFcmToken, userAfterSanction.FcmToken);
+
+        Assert.Empty(await ReadNotificationsAsync(deletedTarget.Id));
+        Assert.Empty(await ReadAuditLogsAsync());
+        _realTimeNotifierMock.Verify(
+            n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>()),
+            Times.Never);
+        _pushServiceMock.Verify(
+            p => p.SendPushNotificationAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, string>>()),
+            Times.Never);
+
+        var (dismissScope, dismissService, _, _) = CreateHarness();
+        using (dismissScope)
+        {
+            var dismissResult = await dismissService.TakeActionOnReportAsync(
+                report.Id,
+                new TakeReportActionDto
+                {
+                    Action = AdminReportAction.RejectReport,
+                    Reason = "  Account already deleted, dismissing report  "
+                },
+                caller.Id,
+                callerIsAdmin);
+
+            Assert.True(dismissResult.Succeeded);
+            Assert.Equal(HttpStatusCode.OK, dismissResult.StatusCode);
+        }
+
+        var reportAfterDismiss = await ReadReportAsync(report.Id);
+        Assert.Equal("Rejected", reportAfterDismiss.Status);
+        Assert.Equal(ReportStatus.Rejected, reportAfterDismiss.StatusCode);
+        Assert.NotNull(reportAfterDismiss.ResolvedAt);
+        Assert.NotNull(reportAfterDismiss.UpdatedAt);
+
+        var userAfterDismiss = await ReadUserAsync(deletedTarget.Id);
+        Assert.Equal(UserStatus.Deleted, userAfterDismiss.Status);
+        Assert.Equal(originalLockoutEnabled, userAfterDismiss.LockoutEnabled);
+        Assert.Equal(originalLockoutEnd, userAfterDismiss.LockoutEnd);
+
+        Assert.Empty(await ReadNotificationsAsync(deletedTarget.Id));
+        var audit = Assert.Single(await ReadAuditLogsAsync());
+        Assert.Equal(AuditActions.ReportActionTaken, audit.Action);
+        Assert.Equal(caller.Id, audit.ActorUserId);
+        Assert.Equal(deletedTarget.Id, audit.TargetUserId);
+        Assert.Equal(report.Id.ToString(), audit.EntityId);
+        Assert.Equal("Open", audit.FromState);
+        Assert.Equal(nameof(AdminReportAction.RejectReport), audit.ToState);
+        Assert.Equal("Account already deleted, dismissing report", audit.Reason);
+    }
+
+    [Fact]
+    public async Task TakeActionOnReportAsync_TwoConcurrentAdminBanCallsOnDeletedTarget_BothReturnConflictWithoutExceptionOrMutation()
+    {
+        var tempDbPath = Path.Combine(Path.GetTempPath(), $"cocorra-report-deleted-{Guid.NewGuid():N}.db");
+        var connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = tempDbPath,
+            Pooling = false,
+            DefaultTimeout = 30
+        }.ToString();
+
+        ServiceProvider? concurrentServices = null;
+        try
+        {
+            concurrentServices = BuildServiceProvider(options => options.UseSqlite(connectionString), enableWal: true);
+
+            var reporter = await CreateUserWithRoleAsync(AppRoles.User, "reporter", provider: concurrentServices);
+            var deletedTarget = await CreateUserWithRoleAsync(AppRoles.User, "deletedtarget", UserStatus.Deleted, provider: concurrentServices);
+            var admin = await CreateUserWithRoleAsync(AppRoles.Admin, "admin", provider: concurrentServices);
+            var report = await SeedReportAsync(reporter.Id, deletedTarget.Id, provider: concurrentServices);
+            var originalStamp = deletedTarget.SecurityStamp;
+            var originalLockoutEnabled = deletedTarget.LockoutEnabled;
+            var originalLockoutEnd = deletedTarget.LockoutEnd;
+            var originalRefreshToken = deletedTarget.RefreshToken;
+            var originalFcmToken = deletedTarget.FcmToken;
+
+            var readyCount = 0;
+            var startGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            async Task<Response<string>> RunConcurrentBanAsync(string reason)
+            {
+                var (scope, service, _, _) = CreateHarness(concurrentServices);
+                using (scope)
+                {
+                    if (Interlocked.Increment(ref readyCount) == 2)
+                        startGate.TrySetResult(true);
+
+                    await startGate.Task;
+                    return await service.TakeActionOnReportAsync(
+                        report.Id,
+                        new TakeReportActionDto
+                        {
+                            Action = AdminReportAction.BanUser,
+                            Reason = reason
+                        },
+                        admin.Id,
+                        callerIsAdmin: true);
+                }
+            }
+
+            var results = await Task.WhenAll(
+                Task.Run(() => RunConcurrentBanAsync("Concurrent ban attempt one")),
+                Task.Run(() => RunConcurrentBanAsync("Concurrent ban attempt two")));
+
+            Assert.Equal(2, results.Length);
+            Assert.All(results, result =>
+            {
+                Assert.False(result.Succeeded);
+                Assert.Equal(HttpStatusCode.Conflict, result.StatusCode);
+                Assert.Equal(AccountDeletedMessage, result.Message);
+            });
+
+            var persistedUser = await ReadUserAsync(deletedTarget.Id, concurrentServices);
+            Assert.Equal(UserStatus.Deleted, persistedUser.Status);
+            Assert.Equal(originalStamp, persistedUser.SecurityStamp);
+            Assert.Equal(originalLockoutEnabled, persistedUser.LockoutEnabled);
+            Assert.Equal(originalLockoutEnd, persistedUser.LockoutEnd);
+            Assert.Equal(originalRefreshToken, persistedUser.RefreshToken);
+            Assert.Equal(originalFcmToken, persistedUser.FcmToken);
+
+            var persistedReport = await ReadReportAsync(report.Id, concurrentServices);
+            Assert.Equal("Open", persistedReport.Status);
+            Assert.Equal(ReportStatus.Open, persistedReport.StatusCode);
+            Assert.Null(persistedReport.ResolvedAt);
+            Assert.Null(persistedReport.UpdatedAt);
+
+            Assert.Empty(await ReadNotificationsAsync(deletedTarget.Id, concurrentServices));
+            Assert.Empty(await ReadAuditLogsAsync(concurrentServices));
+            _realTimeNotifierMock.Verify(
+                n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>()),
+                Times.Never);
+            _pushServiceMock.Verify(
+                p => p.SendPushNotificationAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, string>>()),
+                Times.Never);
+        }
+        finally
+        {
+            concurrentServices?.Dispose();
+            foreach (var path in new[] { tempDbPath, tempDbPath + "-wal", tempDbPath + "-shm" })
+            {
+                try { File.Delete(path); }
+                catch (IOException) { }
+            }
+        }
+    }
+
     private static void AssertFlags(
         ReportDetailsDto dto,
         bool expectedCanTakeAction,
         bool expectedCanChangeStatus,
-        string? expectedBlockedReason)
+        string? expectedBlockedReason,
+        bool expectedCanSanctionUser)
     {
         Assert.Equal(expectedCanTakeAction, dto.CanTakeAction);
         Assert.Equal(expectedCanChangeStatus, dto.CanChangeStatus);
         Assert.Equal(expectedBlockedReason, dto.ActionBlockedReason);
+        Assert.Equal(expectedCanSanctionUser, dto.CanSanctionUser);
     }
 }
