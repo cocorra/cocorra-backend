@@ -1,4 +1,5 @@
 using Cocorra.DAL.Data;
+using Cocorra.DAL.DTOS.RoomDto;
 using Cocorra.DAL.Enums;
 using Cocorra.DAL.Models;
 using Cocorra.DAL.Repository.GenericRepository;
@@ -6,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Linq.Expressions;
 using System.Threading.Tasks;
 
 namespace Cocorra.DAL.Repository.RoomRepository
@@ -119,17 +121,211 @@ namespace Cocorra.DAL.Repository.RoomRepository
             await Task.CompletedTask;
         }
 
-        public async Task<List<Room>> GetEndedRoomsAsync(int pageNumber = 1, int pageSize = 20)
+        public async Task<(int TotalCount, List<AdminRoomRow> Items)> GetAdminRoomsPageAsync(AdminRoomListQuery query)
         {
-            return await _dbContext.Rooms
-                .AsNoTracking()
-                .Include(r => r.Host)
-                .Include(r => r.Participants)
-                .Where(r => r.Status == RoomStatus.Ended)
-                .OrderByDescending(r => r.UpdatedAt)
-                .Skip((pageNumber - 1) * pageSize)
-                .Take(pageSize)
+            var filtered = ApplyAdminFilters(_dbContext.Rooms.AsNoTracking(), query);
+            var totalCount = await filtered.CountAsync();
+
+            if (totalCount == 0 || (long)(query.PageNumber - 1) * query.PageSize >= totalCount)
+                return (totalCount, new List<AdminRoomRow>());
+
+            var projected = ProjectAdminRooms(filtered);
+            var ordered = ApplySorting(projected, query.SortBy, query.SortDir);
+
+            var rows = await ordered
+                .Skip((query.PageNumber - 1) * query.PageSize)
+                .Take(query.PageSize)
                 .ToListAsync();
+
+            var items = rows.Select(row =>
+            {
+                row.Room.Host = row.Host;
+                return new AdminRoomRow(row.Room, row.ListenersCount);
+            }).ToList();
+
+            return (totalCount, items);
+        }
+
+        public async Task<List<AdminRoomHostRow>> GetAdminRoomHostsAsync(AdminRoomScope scope)
+        {
+            var countsByHost = FilterByScope(_dbContext.Rooms.AsNoTracking(), scope)
+                .GroupBy(r => r.HostId)
+                .Select(g => new { HostId = g.Key, RoomCount = g.Count() });
+
+            var rows = await (
+                    from hostGroup in countsByHost
+                    join user in _dbContext.Users.AsNoTracking()
+                        on hostGroup.HostId equals user.Id into users
+                    from user in users.DefaultIfEmpty()
+                    select new
+                    {
+                        hostGroup.HostId,
+                        FirstName = user != null ? user.FirstName : null,
+                        LastName = user != null ? user.LastName : null,
+                        UserName = user != null ? user.UserName : null,
+                        Email = user != null ? user.Email : null,
+                        hostGroup.RoomCount
+                    })
+                .ToListAsync();
+
+            return rows
+                .Select(r => new AdminRoomHostRow(r.HostId, r.FirstName, r.LastName, r.UserName, r.Email, r.RoomCount))
+                .ToList();
+        }
+
+        private static IQueryable<Room> FilterByScope(IQueryable<Room> rooms, AdminRoomScope scope) =>
+            scope == AdminRoomScope.Ended
+                ? rooms.Where(r => r.Status == RoomStatus.Ended)
+                : rooms.Where(r => r.Status == RoomStatus.Live || r.Status == RoomStatus.Scheduled);
+
+        private IQueryable<Room> ApplyAdminFilters(IQueryable<Room> rooms, AdminRoomListQuery query)
+        {
+            rooms = FilterByScope(rooms, query.Scope);
+
+            if (query.Category.HasValue)
+                rooms = rooms.Where(r => r.Category == query.Category.Value);
+
+            if (query.HostId.HasValue)
+                rooms = rooms.Where(r => r.HostId == query.HostId.Value);
+
+            if (query.From.HasValue)
+                rooms = rooms.Where(r => r.StartDate >= query.From.Value);
+
+            if (query.To.HasValue)
+                rooms = rooms.Where(r => r.StartDate < query.To.Value);
+
+            if (query.HasFeedback.HasValue)
+            {
+                rooms = query.HasFeedback.Value
+                    ? rooms.Where(r => _dbContext.RoomFeedbacks.Any(f => f.RoomId == r.Id))
+                    : rooms.Where(r => !_dbContext.RoomFeedbacks.Any(f => f.RoomId == r.Id));
+            }
+
+            if (!string.IsNullOrWhiteSpace(query.Search))
+                rooms = ApplySearchFilter(rooms, query.Search);
+
+            return rooms;
+        }
+
+        // Mirrors RoomService.ResolveDisplayNameOrNull so Host search and sort follow the name the
+        // dashboard shows: staff-created hosts often have blank names and display their UserName.
+        private static readonly Expression<Func<ApplicationUser, string>> HostDisplayNameLower = u =>
+            (u.FirstName + " " + u.LastName).Trim() != ""
+                ? (u.FirstName + " " + u.LastName).Trim().ToLower()
+                : u.UserName != null && u.UserName.Trim() != ""
+                    ? u.UserName.Trim().ToLower()
+                    : u.Email != null ? u.Email.Trim().ToLower() : "";
+
+        private IQueryable<Room> ApplySearchFilter(IQueryable<Room> rooms, string search)
+        {
+            var trimmed = search.Trim();
+            var lowerSearch = trimmed.ToLowerInvariant();
+            var categoryTerm = string.Concat(trimmed.Where(c => !char.IsWhiteSpace(c))).ToLowerInvariant();
+            var matchingCategories = Enum.GetValues<RoomCategory>()
+                .Where(c => c.ToString().ToLowerInvariant().Contains(categoryTerm, StringComparison.Ordinal))
+                .ToArray();
+
+            // Lowercase both sides with string.Contains rather than LIKE so SQLite's default binary
+            // collation matches SQL Server and '%', '_', '[' remain literal characters.
+            return rooms.Where(r =>
+                r.RoomTitle.ToLower().Contains(lowerSearch)
+                || (r.Description != null && r.Description.ToLower().Contains(lowerSearch))
+                || _dbContext.Users
+                    .Where(u => u.Id == r.HostId)
+                    .Select(HostDisplayNameLower)
+                    .Any(name => name.Contains(lowerSearch))
+                || (r.Host != null && r.Host.Email != null && r.Host.Email.ToLower().Contains(lowerSearch))
+                || matchingCategories.Contains(r.Category));
+        }
+
+        private IQueryable<ProjectedRoomRow> ProjectAdminRooms(IQueryable<Room> rooms) =>
+            // Ended rooms count lifetime participants, Live rooms count active listeners, and
+            // Scheduled rooms count reminders; projecting once shares the SQL expression with OrderBy.
+            rooms.Select(r => new ProjectedRoomRow
+            {
+                Room = r,
+                Host = r.Host,
+                HostSortName = _dbContext.Users
+                    .Where(u => u.Id == r.HostId)
+                    .Select(HostDisplayNameLower)
+                    .FirstOrDefault() ?? "",
+                ListenersCount = r.Status == RoomStatus.Ended
+                    ? _dbContext.RoomParticipants.Count(p => p.RoomId == r.Id)
+                    : r.Status == RoomStatus.Live
+                        ? _dbContext.RoomParticipants.Count(p => p.RoomId == r.Id && p.Status == ParticipantStatus.Active)
+                        : r.Status == RoomStatus.Scheduled
+                            ? _dbContext.RoomReminders.Count(rr => rr.RoomId == r.Id)
+                            : 0
+            });
+
+        private static IOrderedQueryable<ProjectedRoomRow> ApplySorting(
+            IQueryable<ProjectedRoomRow> projected,
+            AdminRoomSortField sortBy,
+            SortDirection sortDir) =>
+            sortBy switch
+            {
+                AdminRoomSortField.Date => sortDir == SortDirection.Asc
+                    ? projected.OrderBy(x => x.Room.StartDate).ThenBy(x => x.Room.Id)
+                    : projected.OrderByDescending(x => x.Room.StartDate).ThenByDescending(x => x.Room.Id),
+                AdminRoomSortField.Listeners => OrderByKey(projected, x => x.ListenersCount, sortDir),
+                AdminRoomSortField.Duration => OrderByKey(projected, x => x.Room.DurationHours, sortDir),
+                AdminRoomSortField.Title => OrderByKey(projected, x => x.Room.RoomTitle.ToLower(), sortDir),
+                AdminRoomSortField.Category => OrderByKey(projected, CategoryRankExpression, sortDir),
+                AdminRoomSortField.Host => OrderByKey(projected, x => x.HostSortName, sortDir),
+                AdminRoomSortField.Status => OrderByKey(projected, StatusRankExpression, sortDir),
+                _ => throw new ArgumentOutOfRangeException(nameof(sortBy), sortBy, null)
+            };
+
+        private static IOrderedQueryable<ProjectedRoomRow> OrderByKey<TKey>(
+            IQueryable<ProjectedRoomRow> source,
+            Expression<Func<ProjectedRoomRow, TKey>> keySelector,
+            SortDirection sortDir) =>
+            sortDir == SortDirection.Asc
+                ? source.OrderBy(keySelector).ThenBy(x => x.Room.StartDate).ThenBy(x => x.Room.Id)
+                : source.OrderByDescending(keySelector).ThenByDescending(x => x.Room.StartDate).ThenByDescending(x => x.Room.Id);
+
+        // RoomStatus has Scheduled = 0 and Live = 1, whereas the contract orders Live(0) first.
+        private static readonly Expression<Func<ProjectedRoomRow, int>> StatusRankExpression =
+            x => x.Room.Status == RoomStatus.Live ? 0
+                : x.Room.Status == RoomStatus.Scheduled ? 1
+                : x.Room.Status == RoomStatus.Ended ? 2
+                : 3;
+
+        private static readonly Expression<Func<ProjectedRoomRow, int>> CategoryRankExpression = BuildCategoryRankExpression();
+
+        private static Expression<Func<ProjectedRoomRow, int>> BuildCategoryRankExpression()
+        {
+            // Category is stored numerically in non-alphabetical order; build a CASE expression
+            // from Enum.GetValues so alphabetical sorting translates on both SQL Server and SQLite.
+            var orderedCategories = Enum.GetValues<RoomCategory>()
+                .OrderBy(c => c.ToString(), StringComparer.OrdinalIgnoreCase)
+                .ThenBy(c => c.ToString(), StringComparer.Ordinal)
+                .ToArray();
+
+            var rowParam = Expression.Parameter(typeof(ProjectedRoomRow), "x");
+            var roomProp = Expression.Property(rowParam, nameof(ProjectedRoomRow.Room));
+            var categoryAsInt = Expression.Convert(
+                Expression.Property(roomProp, nameof(Room.Category)),
+                typeof(int));
+
+            Expression body = Expression.Constant(orderedCategories.Length);
+            for (var i = orderedCategories.Length - 1; i >= 0; i--)
+            {
+                body = Expression.Condition(
+                    Expression.Equal(categoryAsInt, Expression.Constant((int)orderedCategories[i])),
+                    Expression.Constant(i),
+                    body);
+            }
+
+            return Expression.Lambda<Func<ProjectedRoomRow, int>>(body, rowParam);
+        }
+
+        private sealed class ProjectedRoomRow
+        {
+            public Room Room { get; init; } = null!;
+            public ApplicationUser? Host { get; init; }
+            public string HostSortName { get; init; } = "";
+            public int ListenersCount { get; init; }
         }
 
         public async Task<List<Room>> GetRoomsWithExpiredHostGraceAsync(DateTime disconnectedBefore)

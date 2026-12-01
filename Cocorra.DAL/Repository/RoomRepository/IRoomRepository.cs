@@ -1,3 +1,4 @@
+using Cocorra.DAL.DTOS.RoomDto;
 using Cocorra.DAL.Enums;
 using Cocorra.DAL.Models;
 using Cocorra.DAL.Repository.GenericRepository;
@@ -7,6 +8,16 @@ using System.Threading.Tasks;
 
 namespace Cocorra.DAL.Repository.RoomRepository
 {
+    public sealed record AdminRoomRow(Room Room, int ListenersCount);
+
+    public sealed record AdminRoomHostRow(
+        Guid HostId,
+        string? FirstName,
+        string? LastName,
+        string? UserName,
+        string? Email,
+        int RoomCount);
+
     public interface IRoomRepository : IGenericRepositoryAsync<Room>
     {
         // 1. دوال القراءة (Read)
@@ -28,7 +39,8 @@ namespace Cocorra.DAL.Repository.RoomRepository
         Task AddRoomReminderAsync(RoomReminder reminder);
         Task RemoveRoomReminderAsync(RoomReminder reminder);
 
-        Task<List<Room>> GetEndedRoomsAsync(int pageNumber = 1, int pageSize = 20);
+        Task<(int TotalCount, List<AdminRoomRow> Items)> GetAdminRoomsPageAsync(AdminRoomListQuery query);
+        Task<List<AdminRoomHostRow>> GetAdminRoomHostsAsync(AdminRoomScope scope);
 
         /// <summary>
         /// Live rooms whose host dropped before <paramref name="disconnectedBefore"/> — the
