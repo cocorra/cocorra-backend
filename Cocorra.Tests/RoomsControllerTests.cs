@@ -1,5 +1,7 @@
+using System.Net;
 using System.Reflection;
 using Cocorra.API.Authorization;
+using Cocorra.API.Filters;
 using Cocorra.BLL.Base;
 using Cocorra.BLL.Services.LiveKit;
 using Cocorra.BLL.Services.RoomService;
@@ -377,20 +379,245 @@ public class RoomsControllerTests
     [Fact]
     public async Task GetRoomHistory_ReturnsOk()
     {
-        var serviceResponse = new Response<IEnumerable<RoomSummaryDto>>
-        {
-            Succeeded = true,
-            StatusCode = System.Net.HttpStatusCode.OK,
-            Data = new List<RoomSummaryDto>()
-        };
+        var serviceResponse = new PagedResponse<RoomSummaryDto>(
+            new List<RoomSummaryDto>(),
+            totalCount: 0,
+            currentPage: 1,
+            pageSize: 20);
+        AdminRoomListQuery? captured = null;
 
-        _roomServiceMock.Setup(s => s.GetEndedRoomsHistoryAsync(1, 20)).ReturnsAsync(serviceResponse);
+        _roomServiceMock
+            .Setup(s => s.GetAdminRoomsAsync(It.IsAny<AdminRoomListQuery>()))
+            .Callback<AdminRoomListQuery>(q => captured = q)
+            .ReturnsAsync(serviceResponse);
 
         var controller = CreateController();
-        var result = await controller.GetRoomHistory(1, 20);
+        var result = await controller.GetRoomHistory();
 
         var obj = Assert.IsType<ObjectResult>(result);
         Assert.Equal(200, obj.StatusCode);
+        Assert.Same(serviceResponse, obj.Value);
+        Assert.NotNull(captured);
+        Assert.Equal(AdminRoomScope.Ended, captured!.Scope);
+        Assert.Null(captured.Search);
+        Assert.Null(captured.Category);
+        Assert.Null(captured.HostId);
+        Assert.Null(captured.From);
+        Assert.Null(captured.To);
+        Assert.Null(captured.HasFeedback);
+        Assert.Equal(AdminRoomSortField.Date, captured.SortBy);
+        Assert.Equal(SortDirection.Desc, captured.SortDir);
+        Assert.Equal(1, captured.PageNumber);
+        Assert.Equal(20, captured.PageSize);
+    }
+
+    [Fact]
+    public async Task GetAdminRoomsFeed_DefaultParameters_PassesActiveScopeStatusAscAndReturnsOk()
+    {
+        var serviceResponse = new PagedResponse<RoomSummaryDto>(
+            new List<RoomSummaryDto>(),
+            totalCount: 0,
+            currentPage: 1,
+            pageSize: 20);
+        AdminRoomListQuery? captured = null;
+
+        _roomServiceMock
+            .Setup(s => s.GetAdminRoomsAsync(It.IsAny<AdminRoomListQuery>()))
+            .Callback<AdminRoomListQuery>(q => captured = q)
+            .ReturnsAsync(serviceResponse);
+
+        var controller = CreateController();
+        var result = await controller.GetAdminRoomsFeed();
+
+        var obj = Assert.IsType<ObjectResult>(result);
+        Assert.Equal(200, obj.StatusCode);
+        Assert.Same(serviceResponse, obj.Value);
+        Assert.NotNull(captured);
+        Assert.Equal(AdminRoomScope.Active, captured!.Scope);
+        Assert.Null(captured.Search);
+        Assert.Null(captured.Category);
+        Assert.Null(captured.HostId);
+        Assert.Null(captured.From);
+        Assert.Null(captured.To);
+        Assert.Null(captured.HasFeedback);
+        Assert.Equal(AdminRoomSortField.Status, captured.SortBy);
+        Assert.Equal(SortDirection.Asc, captured.SortDir);
+        Assert.Equal(1, captured.PageNumber);
+        Assert.Equal(20, captured.PageSize);
+    }
+
+    [Theory]
+    [InlineData(false, AdminRoomScope.Ended, AdminRoomSortField.Listeners, SortDirection.Asc)]
+    [InlineData(true, AdminRoomScope.Active, AdminRoomSortField.Title, SortDirection.Desc)]
+    public async Task AdminRoomListActions_ExplicitSortAndFilters_OverrideDefaults(
+        bool isFeed,
+        AdminRoomScope expectedScope,
+        AdminRoomSortField sortBy,
+        SortDirection sortDir)
+    {
+        var hostId = Guid.NewGuid();
+        var from = new DateTime(2026, 11, 20, 10, 0, 0, DateTimeKind.Utc);
+        var to = new DateTime(2026, 11, 25, 10, 0, 0, DateTimeKind.Utc);
+        var serviceResponse = new PagedResponse<RoomSummaryDto>(
+            new List<RoomSummaryDto>(),
+            totalCount: 0,
+            currentPage: 2,
+            pageSize: 15);
+        AdminRoomListQuery? captured = null;
+
+        _roomServiceMock
+            .Setup(s => s.GetAdminRoomsAsync(It.IsAny<AdminRoomListQuery>()))
+            .Callback<AdminRoomListQuery>(q => captured = q)
+            .ReturnsAsync(serviceResponse);
+
+        var controller = CreateController();
+        var result = isFeed
+            ? await controller.GetAdminRoomsFeed(
+                pageNumber: 2,
+                pageSize: 15,
+                search: "  focus  ",
+                category: RoomCategory.MentalHealth,
+                hostId: hostId,
+                from: from,
+                to: to,
+                hasFeedback: true,
+                sortBy: sortBy,
+                sortDir: sortDir)
+            : await controller.GetRoomHistory(
+                pageNumber: 2,
+                pageSize: 15,
+                search: "  focus  ",
+                category: RoomCategory.MentalHealth,
+                hostId: hostId,
+                from: from,
+                to: to,
+                hasFeedback: true,
+                sortBy: sortBy,
+                sortDir: sortDir);
+
+        var obj = Assert.IsType<ObjectResult>(result);
+        Assert.Equal(200, obj.StatusCode);
+        Assert.NotNull(captured);
+        Assert.Equal(expectedScope, captured!.Scope);
+        Assert.Equal("focus", captured.Search);
+        Assert.Equal(RoomCategory.MentalHealth, captured.Category);
+        Assert.Equal(hostId, captured.HostId);
+        Assert.Equal(from, captured.From);
+        Assert.Equal(to, captured.To);
+        Assert.True(captured.HasFeedback);
+        Assert.Equal(sortBy, captured.SortBy);
+        Assert.Equal(sortDir, captured.SortDir);
+        Assert.Equal(2, captured.PageNumber);
+        Assert.Equal(15, captured.PageSize);
+    }
+
+    [Theory]
+    [InlineData(false, 1, 500, 1, 50)]
+    [InlineData(false, 1, 0, 1, 1)]
+    [InlineData(false, -3, 20, 1, 20)]
+    [InlineData(true, 1, 500, 1, 50)]
+    [InlineData(true, 1, 0, 1, 1)]
+    [InlineData(true, -3, 20, 1, 20)]
+    public async Task AdminRoomListActions_OutOfRangePaging_ClampsPageNumberAndPageSize(
+        bool isFeed,
+        int pageNumber,
+        int pageSize,
+        int expectedPageNumber,
+        int expectedPageSize)
+    {
+        AdminRoomListQuery? captured = null;
+        _roomServiceMock
+            .Setup(s => s.GetAdminRoomsAsync(It.IsAny<AdminRoomListQuery>()))
+            .Callback<AdminRoomListQuery>(q => captured = q)
+            .ReturnsAsync(new PagedResponse<RoomSummaryDto>(
+                new List<RoomSummaryDto>(),
+                totalCount: 0,
+                currentPage: expectedPageNumber,
+                pageSize: expectedPageSize));
+
+        var controller = CreateController();
+        var result = isFeed
+            ? await controller.GetAdminRoomsFeed(pageNumber: pageNumber, pageSize: pageSize)
+            : await controller.GetRoomHistory(pageNumber: pageNumber, pageSize: pageSize);
+
+        var obj = Assert.IsType<ObjectResult>(result);
+        Assert.Equal(200, obj.StatusCode);
+        Assert.NotNull(captured);
+        Assert.Equal(expectedPageNumber, captured!.PageNumber);
+        Assert.Equal(expectedPageSize, captured.PageSize);
+    }
+
+    [Fact]
+    public async Task GetAdminRoomHosts_DefaultAndExplicitScope_ForwardsScopeAndReturnsOk()
+    {
+        var serviceResponse = new Response<IEnumerable<AdminRoomHostDto>>
+        {
+            Succeeded = true,
+            StatusCode = HttpStatusCode.OK,
+            Data = new List<AdminRoomHostDto>()
+        };
+        var capturedScopes = new List<AdminRoomScope>();
+
+        _roomServiceMock
+            .Setup(s => s.GetAdminRoomHostsAsync(It.IsAny<AdminRoomScope>()))
+            .Callback<AdminRoomScope>(s => capturedScopes.Add(s))
+            .ReturnsAsync(serviceResponse);
+
+        var controller = CreateController();
+        var defaultResult = await controller.GetAdminRoomHosts();
+        var activeResult = await controller.GetAdminRoomHosts(AdminRoomScope.Active);
+
+        var defaultObj = Assert.IsType<ObjectResult>(defaultResult);
+        Assert.Equal(200, defaultObj.StatusCode);
+        Assert.Same(serviceResponse, defaultObj.Value);
+
+        var activeObj = Assert.IsType<ObjectResult>(activeResult);
+        Assert.Equal(200, activeObj.StatusCode);
+        Assert.Same(serviceResponse, activeObj.Value);
+
+        Assert.Equal(new[] { AdminRoomScope.Ended, AdminRoomScope.Active }, capturedScopes.ToArray());
+    }
+
+    [Theory]
+    [InlineData("history")]
+    [InlineData("feed")]
+    [InlineData("hosts")]
+    public async Task AdminRoomActions_ServiceReturnsBadRequest_PropagatesStatusCodeAndResponse(string action)
+    {
+        var controller = CreateController();
+        object expectedBody;
+        IActionResult result;
+
+        if (action == "hosts")
+        {
+            var hostsError = new Response<IEnumerable<AdminRoomHostDto>>
+            {
+                Succeeded = false,
+                StatusCode = HttpStatusCode.BadRequest,
+                Message = "Invalid scope."
+            };
+            _roomServiceMock.Setup(s => s.GetAdminRoomHostsAsync(It.IsAny<AdminRoomScope>())).ReturnsAsync(hostsError);
+            expectedBody = hostsError;
+            result = await controller.GetAdminRoomHosts();
+        }
+        else
+        {
+            var listError = new Response<IEnumerable<RoomSummaryDto>>
+            {
+                Succeeded = false,
+                StatusCode = HttpStatusCode.BadRequest,
+                Message = "Search must be 100 characters or fewer."
+            };
+            _roomServiceMock.Setup(s => s.GetAdminRoomsAsync(It.IsAny<AdminRoomListQuery>())).ReturnsAsync(listError);
+            expectedBody = listError;
+            result = action == "feed"
+                ? await controller.GetAdminRoomsFeed()
+                : await controller.GetRoomHistory();
+        }
+
+        var obj = Assert.IsType<ObjectResult>(result);
+        Assert.Equal(400, obj.StatusCode);
+        Assert.Same(expectedBody, obj.Value);
     }
 
     [Fact]
@@ -403,12 +630,20 @@ public class RoomsControllerTests
         Assert.Equal(AuthPolicies.AdminCoachOrModerator, createAttr.Policy);
         Assert.Null(createAttr.Roles);
 
-        var historyAttr = typeof(Cocorra.API.Controllers.RoomsController)
-            .GetMethod(nameof(Cocorra.API.Controllers.RoomsController.GetRoomHistory))!
-            .GetCustomAttributes<AuthorizeAttribute>(false)
-            .Single();
-        Assert.Equal(AuthPolicies.AdminOnly, historyAttr.Policy);
-        Assert.Null(historyAttr.Roles);
+        foreach (var actionName in new[]
+        {
+            nameof(Cocorra.API.Controllers.RoomsController.GetRoomHistory),
+            nameof(Cocorra.API.Controllers.RoomsController.GetAdminRoomsFeed),
+            nameof(Cocorra.API.Controllers.RoomsController.GetAdminRoomHosts)
+        })
+        {
+            var attr = typeof(Cocorra.API.Controllers.RoomsController)
+                .GetMethod(actionName)!
+                .GetCustomAttributes<AuthorizeAttribute>(false)
+                .Single();
+            Assert.Equal(AuthPolicies.AdminOnly, attr.Policy);
+            Assert.Null(attr.Roles);
+        }
 
         var allAuthorizeAttributes = typeof(Cocorra.API.Controllers.RoomsController)
             .GetCustomAttributes<AuthorizeAttribute>(true)
@@ -417,6 +652,21 @@ public class RoomsControllerTests
                 .SelectMany(m => m.GetCustomAttributes<AuthorizeAttribute>(false)));
 
         Assert.All(allAuthorizeAttributes, attr => Assert.Null(attr.Roles));
+    }
+
+    [Fact]
+    public void AdminRoomListActions_CarryRequireUtcOffsetAttribute()
+    {
+        foreach (var actionName in new[]
+        {
+            nameof(Cocorra.API.Controllers.RoomsController.GetRoomHistory),
+            nameof(Cocorra.API.Controllers.RoomsController.GetAdminRoomsFeed)
+        })
+        {
+            var method = typeof(Cocorra.API.Controllers.RoomsController).GetMethod(actionName);
+            Assert.NotNull(method);
+            Assert.NotNull(method!.GetCustomAttribute<RequireUtcOffsetAttribute>(false));
+        }
     }
 
     [Theory]

@@ -17,7 +17,8 @@ public interface IRoomService
     Task<Response<string>> StartScheduledRoomAsync(Guid roomId, Guid hostId);
     Task<Response<string>> EndRoomAsync(Guid roomId, Guid hostId, string endReason = RoomEndReasons.HostEnded);
     Task LeaveRoomCleanupAsync(Guid roomId, Guid userId);
-    Task<Response<IEnumerable<RoomSummaryDto>>> GetEndedRoomsHistoryAsync(int pageNumber = 1, int pageSize = 20);
+    Task<Response<IEnumerable<RoomSummaryDto>>> GetAdminRoomsAsync(AdminRoomListQuery query);
+    Task<Response<IEnumerable<AdminRoomHostDto>>> GetAdminRoomHostsAsync(AdminRoomScope scope);
 
     /// <summary>
     /// Records that the host's connection dropped, starting the reconnect grace window.

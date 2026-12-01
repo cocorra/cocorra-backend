@@ -76,6 +76,8 @@ namespace Cocorra.DAL.AppMetaData
             public const string End = Prefix + "/{roomId:guid}/End";                        // POST
             public const string Token = Prefix + "/{roomId:guid}/Token";                      // GET
             public const string AdminHistory = Prefix + "/admin/history";                    // GET
+            public const string AdminFeed = Prefix + "/admin/feed";                          // GET
+            public const string AdminHosts = Prefix + "/admin/hosts";                        // GET
             public const string Feedback = Prefix + "/{roomId:guid}/Feedback";              // POST
             public const string FeedbackMe = Prefix + "/{roomId:guid}/Feedback/Me";         // GET
             public const string FeedbackSummary = Prefix + "/{roomId:guid}/Feedback/Summary"; // GET

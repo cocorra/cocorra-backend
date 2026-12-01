@@ -88,15 +88,23 @@ public class RoomService : ResponseHandler, IRoomService
         return $"{_baseUrl}/{relativePath.Replace("\\", "/").TrimStart('/')}";
     }
 
-    private static string ResolveFullName(ApplicationUser? user, string fallback = "Unknown")
+    private static string? ResolveDisplayNameOrNull(
+        string? firstName,
+        string? lastName,
+        string? userName,
+        string? email)
     {
-        if (user == null) return fallback;
-        var fullName = $"{user.FirstName} {user.LastName}".Trim();
+        var fullName = $"{firstName} {lastName}".Trim();
         if (!string.IsNullOrWhiteSpace(fullName)) return fullName;
-        if (!string.IsNullOrWhiteSpace(user.UserName)) return user.UserName.Trim();
-        if (!string.IsNullOrWhiteSpace(user.Email)) return user.Email.Trim();
-        return fallback;
+        if (!string.IsNullOrWhiteSpace(userName)) return userName.Trim();
+        if (!string.IsNullOrWhiteSpace(email)) return email.Trim();
+        return null;
     }
+
+    private static string ResolveFullName(ApplicationUser? user, string fallback = "Unknown") =>
+        user == null
+            ? fallback
+            : ResolveDisplayNameOrNull(user.FirstName, user.LastName, user.UserName, user.Email) ?? fallback;
 
     public async Task<Response<Guid>> CreateRoomAsync(CreateRoomDto dto, Guid hostId, IFormFile? roomImage = null)
     {
@@ -1001,30 +1009,69 @@ public class RoomService : ResponseHandler, IRoomService
         await _roomRepo.SaveChangesAsync();
     }
 
-    public async Task<Response<IEnumerable<RoomSummaryDto>>> GetEndedRoomsHistoryAsync(int pageNumber = 1, int pageSize = 20)
+    private const int MaxAdminRoomSearchLength = 100;
+    private const int MaxAdminRoomPageSize = 50;
+
+    public async Task<Response<IEnumerable<RoomSummaryDto>>> GetAdminRoomsAsync(AdminRoomListQuery query)
     {
-        var endedRooms = await _roomRepo.GetEndedRoomsAsync(pageNumber, pageSize);
-        if (!endedRooms.Any())
-            return Success<IEnumerable<RoomSummaryDto>>(Enumerable.Empty<RoomSummaryDto>());
+        var search = string.IsNullOrWhiteSpace(query.Search) ? null : query.Search.Trim();
+        if (search is { Length: > MaxAdminRoomSearchLength })
+            return BadRequest<IEnumerable<RoomSummaryDto>>("Search must be 100 characters or fewer.");
 
-        var resultList = endedRooms.Select(room => new RoomSummaryDto
+        var from = UtcDateTime.Normalize(query.From);
+        var to = UtcDateTime.Normalize(query.To);
+        if (from.HasValue && to.HasValue && from.Value >= to.Value)
+            return BadRequest<IEnumerable<RoomSummaryDto>>("'from' must be earlier than 'to'.");
+
+        var pageNumber = Math.Max(1, query.PageNumber);
+        var pageSize = Math.Clamp(query.PageSize, 1, MaxAdminRoomPageSize);
+        var normalizedQuery = query with
         {
-            Id = room.Id,
-            RoomTitle = room.RoomTitle,
-            Description = room.Description,
-            Status = room.Status,
-            ScheduledStartDate = room.StartDate,
-            DurationHours = room.DurationHours,
-            Category = room.Category,
-            CategoryName = room.Category.ToString(),
-            HostId = room.HostId,
-            HostName = ResolveFullName(room.Host),
-            HostProfilePicture = room.Host != null ? BuildFullUrl(room.Host.ProfilePicturePath) : null,
-            RoomImage = BuildFullUrl(room.ImagePath),
-            ListenersCount = room.Participants.Count,
-            IsReminderSetByMe = false
-        }).ToList();
+            Search = search,
+            From = from,
+            To = to,
+            PageNumber = pageNumber,
+            PageSize = pageSize
+        };
 
-        return Success<IEnumerable<RoomSummaryDto>>(resultList);
+        var (totalCount, rows) = await _roomRepo.GetAdminRoomsPageAsync(normalizedQuery);
+        var summaries = rows.Select(ToAdminRoomSummaryDto).ToList();
+
+        return Paginated<RoomSummaryDto>(summaries, totalCount, pageNumber, pageSize);
     }
+
+    public async Task<Response<IEnumerable<AdminRoomHostDto>>> GetAdminRoomHostsAsync(AdminRoomScope scope)
+    {
+        var rows = await _roomRepo.GetAdminRoomHostsAsync(scope);
+        var hosts = rows
+            .Select(row => new AdminRoomHostDto
+            {
+                HostId = row.HostId,
+                HostName = ResolveDisplayNameOrNull(row.FirstName, row.LastName, row.UserName, row.Email) ?? "Unknown",
+                RoomCount = row.RoomCount
+            })
+            .OrderBy(h => h.HostName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(h => h.HostId)
+            .ToList();
+
+        return Success<IEnumerable<AdminRoomHostDto>>(hosts);
+    }
+
+    private RoomSummaryDto ToAdminRoomSummaryDto(AdminRoomRow row) => new()
+    {
+        Id = row.Room.Id,
+        RoomTitle = row.Room.RoomTitle,
+        Description = row.Room.Description,
+        Status = row.Room.Status,
+        ScheduledStartDate = row.Room.StartDate,
+        DurationHours = row.Room.DurationHours,
+        Category = row.Room.Category,
+        CategoryName = row.Room.Category.ToString(),
+        HostId = row.Room.HostId,
+        HostName = ResolveFullName(row.Room.Host),
+        HostProfilePicture = row.Room.Host != null ? BuildFullUrl(row.Room.Host.ProfilePicturePath) : null,
+        RoomImage = BuildFullUrl(row.Room.ImagePath),
+        ListenersCount = row.ListenersCount,
+        IsReminderSetByMe = false
+    };
 }
