@@ -34,13 +34,14 @@ namespace Cocorra.DAL.Repository.RoomRepository
                                  .ThenBy(p => p.JoinedAt)
                                  .ToListAsync();
         }
-        public async Task<List<Room>> GetActiveRoomsAsync(RoomCategory? categoryId = null, int pageNumber = 1, int pageSize = 20)
+        public async Task<List<Room>> GetActiveRoomsAsync(Guid viewerId, RoomCategory? categoryId = null, int pageNumber = 1, int pageSize = 20)
         {
             var query = _dbContext.Rooms
                 .AsNoTracking()
                 .Include(r => r.Host)
                 .Include(r => r.Participants)
-                .Where(r => r.Status == RoomStatus.Live || r.Status == RoomStatus.Scheduled);
+                .Where(r => r.Status == RoomStatus.Live || r.Status == RoomStatus.Scheduled)
+                .Where(r => r.ShowInPublicFeed || r.HostId == viewerId);
 
             if (categoryId.HasValue)
             {
@@ -121,6 +122,55 @@ namespace Cocorra.DAL.Repository.RoomRepository
             await Task.CompletedTask;
         }
 
+        public Task<Room?> GetByInviteTokenAsync(string inviteToken) =>
+            _dbContext.Rooms
+                .AsNoTracking()
+                .Include(r => r.Host)
+                .FirstOrDefaultAsync(r => r.InviteToken == inviteToken);
+
+        public async Task<bool> TryReplaceInviteTokenAsync(Guid roomId, string? expectedToken, string newToken)
+        {
+            var rooms = _dbContext.Rooms.Where(r => r.Id == roomId && r.IsPrivate);
+            rooms = expectedToken == null
+                ? rooms.Where(r => r.InviteToken == null)
+                : rooms.Where(r => r.InviteToken == expectedToken);
+
+            return await rooms.ExecuteUpdateAsync(s => s.SetProperty(r => r.InviteToken, newToken)) == 1;
+        }
+
+        public async Task<bool> TryChangeParticipantStatusAsync(Guid roomId, Guid userId, ParticipantStatus from, ParticipantStatus to) =>
+            await _dbContext.RoomParticipants
+                .Where(p => p.RoomId == roomId && p.UserId == userId && p.Status == from)
+                .ExecuteUpdateAsync(s => s.SetProperty(p => p.Status, to)) == 1;
+
+        private static readonly Expression<Func<Room, RoomTemplateRow>> ToTemplateRow = r => new RoomTemplateRow(
+            r.Id, r.RoomTitle, r.Description, r.Category, r.DurationHours, r.IsPrivate, r.CreatedAt);
+
+        public async Task<List<RoomTemplateRow>> GetHostRoomTemplateRowsAsync(Guid hostId, bool? isPrivate, int maxRecentRows)
+        {
+            var hostRooms = _dbContext.Rooms.AsNoTracking().Where(r => r.HostId == hostId);
+            if (isPrivate.HasValue)
+                hostRooms = hostRooms.Where(r => r.IsPrivate == isPrivate.Value);
+
+            var recent = await hostRooms
+                .OrderByDescending(r => r.CreatedAt)
+                .ThenByDescending(r => r.Id)
+                .Take(maxRecentRows)
+                .Select(ToTemplateRow)
+                .ToListAsync();
+
+            var first = await hostRooms
+                .OrderBy(r => r.CreatedAt)
+                .ThenBy(r => r.Id)
+                .Select(ToTemplateRow)
+                .FirstOrDefaultAsync();
+
+            if (first != null && recent.All(r => r.RoomId != first.RoomId))
+                recent.Add(first);
+
+            return recent;
+        }
+
         public async Task<(int TotalCount, List<AdminRoomRow> Items)> GetAdminRoomsPageAsync(AdminRoomListQuery query)
         {
             var filtered = ApplyAdminFilters(_dbContext.Rooms.AsNoTracking(), query);
@@ -187,6 +237,9 @@ namespace Cocorra.DAL.Repository.RoomRepository
 
             if (query.HostId.HasValue)
                 rooms = rooms.Where(r => r.HostId == query.HostId.Value);
+
+            if (query.IsPrivate.HasValue)
+                rooms = rooms.Where(r => r.IsPrivate == query.IsPrivate.Value);
 
             if (query.From.HasValue)
                 rooms = rooms.Where(r => r.StartDate >= query.From.Value);

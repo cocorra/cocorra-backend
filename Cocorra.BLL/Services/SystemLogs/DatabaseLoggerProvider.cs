@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Linq;
 using System.Security.Claims;
+using System.Text.RegularExpressions;
 using System.Threading.Channels;
 using Cocorra.DAL.Models;
 using Microsoft.AspNetCore.Http;
@@ -72,7 +73,7 @@ namespace Cocorra.BLL.Services.SystemLogs
             if (httpContext is not null)
             {
                 entry.RequestMethod = LogText.Truncate(httpContext.Request.Method, MaxRequestMethodLength);
-                entry.RequestPath = LogText.Truncate(httpContext.Request.Path.Value, MaxRequestPathLength);
+                entry.RequestPath = LogText.Truncate(RedactBearerSecrets(httpContext.Request.Path.Value), MaxRequestPathLength);
                 var userIdString = httpContext.User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
                 entry.UserId = Guid.TryParse(userIdString, out var userId) ? userId : null;
             }
@@ -80,6 +81,14 @@ namespace Cocorra.BLL.Services.SystemLogs
             // DropOldest: a full queue evicts its oldest entry, so this write itself always lands.
             _queue.TryWrite(entry);
         }
+
+        // Private-room links and invite codes are bearer secrets that travel in the URL path.
+        private static readonly Regex BearerSecretInPath = new(
+            @"(?<prefix>/(?:Room/ByInvite|Invites)/)[A-Za-z0-9_-]{22}(?=/|$)",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        internal static string? RedactBearerSecrets(string? path) =>
+            path is null ? null : BearerSecretInPath.Replace(path, "${prefix}[redacted]");
 
         private void ReportWriteFailure()
         {

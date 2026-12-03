@@ -14,5 +14,9 @@ namespace Cocorra.DAL.DTOS.RoomDto
         AdminRoomSortField SortBy,
         SortDirection SortDir,
         int PageNumber,
-        int PageSize);
+        int PageSize)
+    {
+        /// <summary>Null lists every room; true only private ones, false only public ones.</summary>
+        public bool? IsPrivate { get; init; }
+    }
 }

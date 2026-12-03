@@ -207,6 +207,9 @@ namespace Cocorra.BLL.Services.StaffActivityService
                 case AuditActions.RoomUserKicked:
                 case AuditActions.RoomUserMuted:
                 case AuditActions.RoomExtraTimeGranted:
+                case AuditActions.RoomShareLinkRegenerated:
+                case AuditActions.RoomJoinRequestRejected:
+                case AuditActions.RoomHostApprovalChanged:
                     summary.RoomModerationActions += count;
                     break;
 

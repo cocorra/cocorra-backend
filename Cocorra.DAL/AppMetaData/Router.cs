@@ -82,6 +82,16 @@ namespace Cocorra.DAL.AppMetaData
             public const string FeedbackMe = Prefix + "/{roomId:guid}/Feedback/Me";         // GET
             public const string FeedbackSummary = Prefix + "/{roomId:guid}/Feedback/Summary"; // GET
             public const string Invites = Prefix + "/{roomId:guid}/Invites";                // POST
+            public const string ShareLink = Prefix + "/{roomId:guid}/ShareLink";            // GET
+            public const string RegenerateShareLink = Prefix + "/{roomId:guid}/RegenerateShareLink"; // POST
+            public const string ByInvite = Prefix + "/ByInvite/{inviteToken}";             // GET
+            public const string CreationSuggestions = Prefix + "/CreationSuggestions";      // GET
+            public const string RequestJoin = Prefix + "/{roomId:guid}/RequestJoin";        // POST
+            public const string JoinRequests = Prefix + "/{roomId:guid}/JoinRequests";      // GET
+            public const string RespondToJoinRequest = Prefix + "/{roomId:guid}/JoinRequests/{userId:guid}/Respond"; // POST
+            public const string ApproveAllJoinRequests = Prefix + "/{roomId:guid}/JoinRequests/ApproveAll"; // POST
+            public const string MyJoinStatus = Prefix + "/{roomId:guid}/MyJoinStatus";      // GET
+            public const string HostApproval = Prefix + "/{roomId:guid}/HostApproval";      // PUT
         }
 
         public static class InviteRouting

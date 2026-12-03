@@ -20,5 +20,11 @@ namespace Cocorra.BLL.Services.RoomInviteService
         /// Anti-spam cap: how many still-usable invites one user may hold for one room at a time.
         /// </summary>
         public int MaxActivePerInviterPerRoom { get; set; } = 20;
+
+        /// <summary>Private-room share URLs are {PublicBaseUrl}/{PrivateRoomPath}/{inviteToken}.</summary>
+        public string PrivateRoomPath { get; set; } = "join-room";
+
+        public string BuildPrivateRoomShareUrl(string inviteToken) =>
+            $"{PublicBaseUrl.TrimEnd('/')}/{PrivateRoomPath.Trim('/')}/{inviteToken}";
     }
 }

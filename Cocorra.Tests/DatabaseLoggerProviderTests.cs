@@ -172,4 +172,44 @@ public class DatabaseLoggerProviderTests
         Assert.Null(exception);
         Assert.False(channel.Reader.TryRead(out _));
     }
+
+    [Theory]
+    [InlineData("/Api/V1/Room/ByInvite/AbCdEfGhIjKlMnOpQrSt_-", "/Api/V1/Room/ByInvite/[redacted]")]
+    [InlineData("/api/v1/room/byinvite/AbCdEfGhIjKlMnOpQrSt_-", "/api/v1/room/byinvite/[redacted]")]
+    [InlineData("/Api/V1/Invites/AbCdEfGhIjKlMnOpQrSt_-", "/Api/V1/Invites/[redacted]")]
+    [InlineData("/Api/V1/Invites/AbCdEfGhIjKlMnOpQrSt_-/Accept", "/Api/V1/Invites/[redacted]/Accept")]
+    [InlineData("/Api/V1/Invites/Stats", "/Api/V1/Invites/Stats")]
+    [InlineData("/Api/V1/Room/11111111-2222-3333-4444-555555555555/ShareLink", "/Api/V1/Room/11111111-2222-3333-4444-555555555555/ShareLink")]
+    [InlineData("/Api/V1/Invites/AbCdEfGhIjKlMnOpQrSt_-X", "/Api/V1/Invites/AbCdEfGhIjKlMnOpQrSt_-X")]
+    [InlineData(null, null)]
+    public void RedactBearerSecrets_VariousPaths_RedactsOnly22CharInviteSecrets(string? path, string? expected)
+    {
+        var redacted = DatabaseLoggerProvider.RedactBearerSecrets(path);
+
+        Assert.Equal(expected, redacted);
+    }
+
+    [Fact]
+    public void Log_WithByInviteRequestPath_RedactsInviteTokenOnEnqueuedEntry()
+    {
+        var channel = Channel.CreateBounded<SystemLog>(100);
+        var options = Options.Create(new SystemLogOptions());
+
+        const string secretToken = "AbCdEfGhIjKlMnOpQrSt_-";
+        var httpContext = new DefaultHttpContext();
+        httpContext.Request.Method = "GET";
+        httpContext.Request.Path = $"/Api/V1/Room/ByInvite/{secretToken}";
+
+        _httpContextAccessorMock.Setup(h => h.HttpContext).Returns(httpContext);
+
+        using var provider = new DatabaseLoggerProvider(channel, _httpContextAccessorMock.Object, options);
+        var logger = provider.CreateLogger("Cocorra.BLL.TestService");
+
+        logger.Log(LogLevel.Warning, 0, "Invite lookup warning", null, (s, e) => s);
+
+        Assert.True(channel.Reader.TryRead(out var entry));
+        Assert.Equal("GET", entry.RequestMethod);
+        Assert.Equal("/Api/V1/Room/ByInvite/[redacted]", entry.RequestPath);
+        Assert.DoesNotContain(secretToken, entry.RequestPath);
+    }
 }

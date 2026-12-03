@@ -19,6 +19,9 @@ namespace Cocorra.DAL.DTOS.RoomDto
 
         public bool IsReminderSetByMe { get; set; }
 
+        /// <summary>Link-only room. The invite token is never part of this DTO.</summary>
+        public bool IsPrivate { get; set; }
+
         // Host info
         public Guid HostId { get; set; }
         public string HostName { get; set; } = string.Empty;

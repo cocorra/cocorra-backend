@@ -23,7 +23,14 @@ public class CreateRoomDto
     [Required]
     public int DurationHours { get; set; } = 2;
 
+    /// <summary>Link-only room: non-hosts need the invite token to join.</summary>
     public bool IsPrivate { get; set; } = false;
+
+    /// <summary>Private rooms only: false hides the room from the public feed. Ignored for public rooms.</summary>
+    public bool ShowInPublicFeed { get; set; } = true;
+
+    /// <summary>Private rooms only: link holders wait for the host to admit them. Omitted means true.</summary>
+    public bool? RequireHostApproval { get; set; }
     public int TotalCapacity { get; set; } = 50;
     public int StageCapacity { get; set; } = 5;
     public int DefaultSpeakerDurationMinutes { get; set; } = 5;

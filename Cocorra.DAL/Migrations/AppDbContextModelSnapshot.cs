@@ -918,7 +918,14 @@ namespace Cocorra.DAL.Migrations
                     b.Property<string>("ImagePath")
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<string>("InviteToken")
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
                     b.Property<bool>("IsPrivate")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("RequireHostApproval")
                         .HasColumnType("bit");
 
                     b.Property<string>("RoomTitle")
@@ -928,6 +935,11 @@ namespace Cocorra.DAL.Migrations
 
                     b.Property<int>("SelectionMode")
                         .HasColumnType("int");
+
+                    b.Property<bool>("ShowInPublicFeed")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(true);
 
                     b.Property<int>("StageCapacity")
                         .HasColumnType("int");
@@ -950,6 +962,11 @@ namespace Cocorra.DAL.Migrations
                         .HasColumnType("datetime2");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("InviteToken")
+                        .IsUnique()
+                        .HasDatabaseName("IX_Rooms_InviteToken")
+                        .HasFilter("[InviteToken] IS NOT NULL");
 
                     b.HasIndex("Status")
                         .HasDatabaseName("IX_Rooms_Status");
