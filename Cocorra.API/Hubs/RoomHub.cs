@@ -569,7 +569,7 @@ namespace Cocorra.API.Hubs
             var roomGuid = ParseGuidSafe(roomId, "Room ID");
 
             var participant = await _roomRepo.GetParticipantAsync(roomGuid, userId);
-            if (participant == null) throw new HubException("You are not a member of this room.");
+            if (participant?.Status != ParticipantStatus.Active) throw new HubException("You are not a member of this room.");
 
             if (participant.IsOnStage) return;
 
@@ -604,7 +604,7 @@ namespace Cocorra.API.Hubs
             var roomGuid = ParseGuidSafe(roomId, "Room ID");
 
             var participant = await _roomRepo.GetParticipantAsync(roomGuid, userId);
-            if (participant == null) throw new HubException("You are not a member of this room.");
+            if (participant?.Status != ParticipantStatus.Active) throw new HubException("You are not a member of this room.");
 
             var wasRaised = participant.IsHandRaised;
 
@@ -662,7 +662,7 @@ namespace Cocorra.API.Hubs
             }
 
             var participant = await _roomRepo.GetParticipantAsync(roomGuid, targetGuid);
-            if (participant == null) throw new HubException("User not found in room.");
+            if (participant?.Status != ParticipantStatus.Active) throw new HubException("User not found in room.");
 
             var handWasRaised = participant.IsHandRaised;
 

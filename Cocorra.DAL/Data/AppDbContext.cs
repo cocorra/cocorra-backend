@@ -170,6 +170,17 @@ namespace Cocorra.DAL.Data
                 .HasIndex(r => r.Status)
                 .HasDatabaseName("IX_Rooms_Status");
 
+            builder.Entity<Room>()
+                .Property(r => r.ShowInPublicFeed)
+                .HasDefaultValue(true)
+                .HasSentinel(true);
+
+            builder.Entity<Room>()
+                .HasIndex(r => r.InviteToken)
+                .IsUnique()
+                .HasFilter("[InviteToken] IS NOT NULL")
+                .HasDatabaseName("IX_Rooms_InviteToken");
+
             // ============================================================
             // 5. Reports (Prevent cascade cycle on Reporter)
             // ============================================================

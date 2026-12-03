@@ -10,6 +10,15 @@ namespace Cocorra.DAL.Repository.RoomRepository
 {
     public sealed record AdminRoomRow(Room Room, int ListenersCount);
 
+    public sealed record RoomTemplateRow(
+        Guid RoomId,
+        string Title,
+        string? Description,
+        RoomCategory Category,
+        int DurationHours,
+        bool IsPrivate,
+        DateTime CreatedAt);
+
     public sealed record AdminRoomHostRow(
         Guid HostId,
         string? FirstName,
@@ -33,7 +42,34 @@ namespace Cocorra.DAL.Repository.RoomRepository
         Task RemoveRemindersAsync(IEnumerable<RoomReminder> reminders);
         Task AddNotificationsAsync(IEnumerable<Notification> notifications);
 
-        Task<List<Room>> GetActiveRoomsAsync(RoomCategory? categoryId = null, int pageNumber = 1, int pageSize = 20); // لنجلب الغرف اللايف والمجدولة بس
+        /// <summary>
+        /// Live and Scheduled rooms for the feed. Private rooms hidden from the feed are still
+        /// returned to their own host.
+        /// </summary>
+        Task<List<Room>> GetActiveRoomsAsync(Guid viewerId, RoomCategory? categoryId = null, int pageNumber = 1, int pageSize = 20);
+
+        /// <summary>Untracked, with Host loaded.</summary>
+        Task<Room?> GetByInviteTokenAsync(string inviteToken);
+
+        /// <summary>
+        /// Sets a private room's token only if it still equals <paramref name="expectedToken"/>
+        /// (null meaning "has none yet"), so of two concurrent rotations exactly one wins.
+        /// Bypasses the change tracker: a tracked copy of the room keeps its old token.
+        /// </summary>
+        Task<bool> TryReplaceInviteTokenAsync(Guid roomId, string? expectedToken, string newToken);
+
+        /// <summary>
+        /// Moves a participant from <paramref name="from"/> to <paramref name="to"/> only if it is
+        /// still in <paramref name="from"/>, so of two concurrent decisions exactly one applies.
+        /// Bypasses the change tracker.
+        /// </summary>
+        Task<bool> TryChangeParticipantStatusAsync(Guid roomId, Guid userId, ParticipantStatus from, ParticipantStatus to);
+
+        /// <summary>
+        /// The host's <paramref name="maxRecentRows"/> newest rooms, plus their very first room
+        /// when it is older than those.
+        /// </summary>
+        Task<List<RoomTemplateRow>> GetHostRoomTemplateRowsAsync(Guid hostId, bool? isPrivate, int maxRecentRows);
         Task<RoomReminder?> GetRoomReminderAsync(Guid roomId, Guid userId);
         Task<int> GetRoomRemindersCountAsync(Guid roomId);
         Task AddRoomReminderAsync(RoomReminder reminder);

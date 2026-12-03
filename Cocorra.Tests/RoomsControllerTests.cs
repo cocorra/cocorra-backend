@@ -93,7 +93,7 @@ public class RoomsControllerTests
         var userId = Guid.NewGuid();
 
         _roomServiceMock
-            .Setup(s => s.JoinRoomAsync(roomId, userId))
+            .Setup(s => s.JoinRoomAsync(roomId, userId, null))
             .ReturnsAsync(new Response<JoinRoomResultDto>
             {
                 Succeeded = true,
@@ -126,7 +126,7 @@ public class RoomsControllerTests
         var userId = Guid.NewGuid();
 
         _roomServiceMock
-            .Setup(s => s.JoinRoomAsync(roomId, userId))
+            .Setup(s => s.JoinRoomAsync(roomId, userId, null))
             .ReturnsAsync(new Response<JoinRoomResultDto>
             {
                 Succeeded = false,

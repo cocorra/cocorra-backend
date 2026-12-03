@@ -9,8 +9,10 @@ using Cocorra.DAL.Enums;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.Extensions.Options;
 using System;
+using System.Net;
 using System.Security.Claims;
 using System.Threading.Tasks;
 
@@ -51,7 +53,9 @@ namespace Cocorra.API.Controllers
         }
 
         [HttpPost(Router.RoomRouting.Join)]
-        public async Task<IActionResult> Join([FromRoute] Guid roomId)
+        public async Task<IActionResult> Join(
+            [FromRoute] Guid roomId,
+            [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] JoinRoomRequestDto? dto = null)
         {
             var userIdString = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
             if (string.IsNullOrEmpty(userIdString) || !Guid.TryParse(userIdString, out Guid userId))
@@ -59,7 +63,11 @@ namespace Cocorra.API.Controllers
                 return Unauthorized("User ID is invalid or missing.");
             }
 
-            var result = await _roomService.JoinRoomAsync(roomId, userId);
+            var result = await _roomService.JoinRoomAsync(roomId, userId, dto?.InviteToken);
+
+            // Every other failure stays 400, which is what released app versions expect.
+            if (result.StatusCode == HttpStatusCode.Forbidden)
+                return StatusCode(StatusCodes.Status403Forbidden, result);
 
             if (!result.Succeeded)
                 return BadRequest(result);
@@ -181,7 +189,8 @@ namespace Cocorra.API.Controllers
             [FromQuery] DateTime? to = null,
             [FromQuery] bool? hasFeedback = null,
             [FromQuery] AdminRoomSortField? sortBy = null,
-            [FromQuery] SortDirection? sortDir = null)
+            [FromQuery] SortDirection? sortDir = null,
+            [FromQuery] bool? isPrivate = null)
         {
             var query = BuildAdminRoomListQuery(
                 AdminRoomScope.Ended,
@@ -194,7 +203,8 @@ namespace Cocorra.API.Controllers
                 to,
                 hasFeedback,
                 sortBy ?? AdminRoomSortField.Date,
-                sortDir ?? SortDirection.Desc);
+                sortDir ?? SortDirection.Desc,
+                isPrivate);
 
             var response = await _roomService.GetAdminRoomsAsync(query);
             return StatusCode((int)response.StatusCode, response);
@@ -217,7 +227,8 @@ namespace Cocorra.API.Controllers
             [FromQuery] DateTime? to = null,
             [FromQuery] bool? hasFeedback = null,
             [FromQuery] AdminRoomSortField? sortBy = null,
-            [FromQuery] SortDirection? sortDir = null)
+            [FromQuery] SortDirection? sortDir = null,
+            [FromQuery] bool? isPrivate = null)
         {
             var query = BuildAdminRoomListQuery(
                 AdminRoomScope.Active,
@@ -230,7 +241,8 @@ namespace Cocorra.API.Controllers
                 to,
                 hasFeedback,
                 sortBy ?? AdminRoomSortField.Status,
-                sortDir ?? SortDirection.Asc);
+                sortDir ?? SortDirection.Asc,
+                isPrivate);
 
             var response = await _roomService.GetAdminRoomsAsync(query);
             return StatusCode((int)response.StatusCode, response);
@@ -261,7 +273,8 @@ namespace Cocorra.API.Controllers
             DateTime? to,
             bool? hasFeedback,
             AdminRoomSortField sortBy,
-            SortDirection sortDir) =>
+            SortDirection sortDir,
+            bool? isPrivate) =>
             new(
                 Scope: scope,
                 Search: string.IsNullOrWhiteSpace(search) ? null : search.Trim(),
@@ -273,6 +286,9 @@ namespace Cocorra.API.Controllers
                 SortBy: sortBy,
                 SortDir: sortDir,
                 PageNumber: Math.Max(1, pageNumber),
-                PageSize: Math.Clamp(pageSize, 1, 50));
+                PageSize: Math.Clamp(pageSize, 1, 50))
+            {
+                IsPrivate = isPrivate
+            };
     }
 }

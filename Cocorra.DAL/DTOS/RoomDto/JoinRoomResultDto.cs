@@ -29,6 +29,13 @@ public class JoinRoomResultDto
     /// <summary>
     /// Optional dynamic ICE / STUN / TURN servers configuration for WebRTC connectivity.
     /// </summary>
+    /// <summary>
+    /// True when the caller is in a private room's waiting room: no media access until the
+    /// host approves (SignalR "JoinRequestResolved", or poll GET /Room/{id}/MyJoinStatus).
+    /// </summary>
+    [JsonPropertyName("awaitingHostApproval")]
+    public bool AwaitingHostApproval { get; set; }
+
     [JsonPropertyName("iceServers")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<IceServerDto>? IceServers { get; set; }

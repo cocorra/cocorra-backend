@@ -41,6 +41,11 @@ namespace Cocorra.DAL.Models
         public const string RoomUserKicked = "Room.UserKicked";
         public const string RoomUserMuted = "Room.UserMuted";
         public const string RoomExtraTimeGranted = "Room.ExtraTimeGranted";
+        // Details carry the title only; the token itself is a bearer secret and never stored here.
+        public const string RoomShareLinkRegenerated = "Room.ShareLinkRegenerated";
+        public const string RoomJoinRequestRejected = "Room.JoinRequestRejected";
+        // FromState/ToState carry "On" or "Off".
+        public const string RoomHostApprovalChanged = "Room.HostApprovalChanged";
 
         public const string TextRoomCreated = "TextRoom.Created";
         public const string TextRoomUpdated = "TextRoom.Updated";
@@ -91,6 +96,9 @@ namespace Cocorra.DAL.Models
             RoomUserKicked,
             RoomUserMuted,
             RoomExtraTimeGranted,
+            RoomShareLinkRegenerated,
+            RoomJoinRequestRejected,
+            RoomHostApprovalChanged,
             TextRoomCreated,
             TextRoomUpdated,
             TextRoomClosed,

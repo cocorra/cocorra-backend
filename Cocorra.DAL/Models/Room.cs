@@ -44,7 +44,33 @@ public class Room : BaseEntity
     [ForeignKey(nameof(HostId))]
     public virtual ApplicationUser? Host { get; set; }
     public virtual ICollection<RoomParticipant> Participants { get; set; } = new List<RoomParticipant>();
+
+    /// <summary>
+    /// Link-only room: anyone other than the host or an Admin needs <see cref="InviteToken"/>
+    /// to join. Before the link-only release this meant knock-and-approve; rows already in
+    /// PendingApproval from that era can still be approved.
+    /// </summary>
     public bool IsPrivate { get; set; } = false;
+
+    /// <summary>
+    /// Whether a private room is listed in the public feed (locked). Always true for public
+    /// rooms. Store default true so rows written by the previous release stay visible.
+    /// </summary>
+    public bool ShowInPublicFeed { get; set; } = true;
+
+    /// <summary>
+    /// Bearer secret for joining a private room; null for public rooms and for private rooms
+    /// created before link-only access, which get one the first time the host fetches the
+    /// share link. Never logged, audited or sent to analytics. Unique index in AppDbContext.
+    /// </summary>
+    [MaxLength(32)]
+    public string? InviteToken { get; set; }
+
+    /// <summary>
+    /// Private rooms only: link holders wait as PendingApproval until the host or an Admin
+    /// admits them. Store default false so public rooms and older releases are unaffected.
+    /// </summary>
+    public bool RequireHostApproval { get; set; }
 
     public string? ImagePath { get; set; }
     public int DurationHours { get; set; } = 2;

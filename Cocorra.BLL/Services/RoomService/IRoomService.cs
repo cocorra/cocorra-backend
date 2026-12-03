@@ -10,6 +10,12 @@ public interface IRoomService
 {
     Task<Response<Guid>> CreateRoomAsync(CreateRoomDto dto, Guid hostId, IFormFile? roomImage = null);
     Task<Response<JoinRoomResultDto>> JoinRoomAsync(Guid roomId, Guid userId);
+
+    /// <summary>
+    /// Private rooms need <paramref name="inviteToken"/> unless the caller is the host, an Admin
+    /// or was already admitted; refusals are Forbidden. Public rooms ignore the token.
+    /// </summary>
+    Task<Response<JoinRoomResultDto>> JoinRoomAsync(Guid roomId, Guid userId, string? inviteToken);
     Task<Response<bool>> ApproveUserAsync(Guid roomId, Guid targetUserId, Guid hostId);
     Task<Response<RoomStateDto>> GetRoomStateAsync(Guid roomId, Guid currentUserId);
     Task<Response<IEnumerable<RoomSummaryDto>>> GetRoomsFeedAsync(Guid currentUserId, RoomCategory? categoryId = null, int pageNumber = 1, int pageSize = 20);

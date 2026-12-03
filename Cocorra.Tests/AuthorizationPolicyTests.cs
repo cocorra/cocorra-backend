@@ -10,6 +10,7 @@ using Cocorra.DAL.AppMetaData;
 using Cocorra.DAL.Models;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
@@ -121,8 +122,32 @@ public class AuthorizationPolicyTests : IDisposable
         { typeof(RoomsController), nameof(RoomsController.Create), new[] { AuthPolicies.AdminCoachOrModerator } },
         { typeof(RoomsController), nameof(RoomsController.GetRoomHistory), new[] { AuthPolicies.AdminOnly } },
         { typeof(RoomFeedbackController), nameof(RoomFeedbackController.GetAll), new[] { AuthPolicies.AdminOnly } },
-        { typeof(RoomInviteController), nameof(RoomInviteController.GetStats), new[] { AuthPolicies.AdminOnly } }
+        { typeof(RoomInviteController), nameof(RoomInviteController.GetStats), new[] { AuthPolicies.AdminOnly } },
+
+        { typeof(PrivateRoomsController), nameof(PrivateRoomsController.GetCreationSuggestions), new[] { AuthPolicies.AdminCoachOrModerator } },
+        { typeof(PrivateRoomsController), nameof(PrivateRoomsController.GetShareLink), Array.Empty<string>() },
+        { typeof(PrivateRoomsController), nameof(PrivateRoomsController.RegenerateShareLink), Array.Empty<string>() },
+        { typeof(PrivateRoomsController), nameof(PrivateRoomsController.ResolveByInvite), Array.Empty<string>() },
+        { typeof(PrivateRoomsController), nameof(PrivateRoomsController.RequestJoin), Array.Empty<string>() },
+        { typeof(PrivateRoomsController), nameof(PrivateRoomsController.GetJoinRequests), Array.Empty<string>() },
+        { typeof(PrivateRoomsController), nameof(PrivateRoomsController.RespondToJoinRequest), Array.Empty<string>() },
+        { typeof(PrivateRoomsController), nameof(PrivateRoomsController.ApproveAllJoinRequests), Array.Empty<string>() },
+        { typeof(PrivateRoomsController), nameof(PrivateRoomsController.GetMyJoinStatus), Array.Empty<string>() },
+        { typeof(PrivateRoomsController), nameof(PrivateRoomsController.SetHostApproval), Array.Empty<string>() }
     };
+
+    [Theory]
+    [InlineData(nameof(PrivateRoomsController.ResolveByInvite))]
+    [InlineData(nameof(PrivateRoomsController.RequestJoin))]
+    public void PrivateRoomsController_InviteEndpoints_CarryInvitesRateLimitingPolicy(string actionName)
+    {
+        var method = typeof(PrivateRoomsController).GetMethod(actionName);
+        Assert.NotNull(method);
+
+        var rateLimit = method!.GetCustomAttribute<EnableRateLimitingAttribute>(inherit: false);
+        Assert.NotNull(rateLimit);
+        Assert.Equal("invites", rateLimit!.PolicyName);
+    }
 
     [Theory]
     [MemberData(nameof(EndpointPolicyMatrix))]

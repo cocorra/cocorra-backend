@@ -253,6 +253,9 @@ builder.Services.Configure<Cocorra.BLL.Services.RoomInviteService.InviteSettings
     builder.Configuration.GetSection(Cocorra.BLL.Services.RoomInviteService.InviteSettings.SectionName));
 builder.Services.AddScoped<Cocorra.DAL.Repository.RoomInviteRepository.IRoomInviteRepository, Cocorra.DAL.Repository.RoomInviteRepository.RoomInviteRepository>();
 builder.Services.AddScoped<Cocorra.BLL.Services.RoomInviteService.IRoomInviteService, Cocorra.BLL.Services.RoomInviteService.RoomInviteService>();
+builder.Services.AddScoped<Cocorra.BLL.Services.RoomService.IRoomShareLinkService, Cocorra.BLL.Services.RoomService.RoomShareLinkService>();
+builder.Services.AddScoped<Cocorra.BLL.Services.RoomService.IRoomCreationSuggestionService, Cocorra.BLL.Services.RoomService.RoomCreationSuggestionService>();
+builder.Services.AddScoped<Cocorra.BLL.Services.RoomService.IRoomJoinRequestService, Cocorra.BLL.Services.RoomService.RoomJoinRequestService>();
 builder.Services.AddHttpClient<IEmailService, EmailService>(c => c.Timeout = TimeSpan.FromSeconds(15));
 // OTP emails are sent in the background so response times don't reveal which emails are registered.
 builder.Services.AddSingleton<EmailQueue>();

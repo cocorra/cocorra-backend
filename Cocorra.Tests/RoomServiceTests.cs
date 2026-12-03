@@ -25,6 +25,7 @@ public class RoomServiceTests
     private readonly Mock<IPushNotificationService> _pushServiceMock = new();
     private readonly Mock<IEventTracker> _eventTrackerMock = new();
     private readonly Mock<ILiveKitService> _liveKitServiceMock = new();
+    private readonly Mock<UserManager<ApplicationUser>> _userManagerMock = Cocorra.Tests.Helpers.TestIdentityHelper.CreateMockUserManager();
     private readonly LiveKitSettings _liveKitSettings = new()
     {
         ServerUrl = "wss://test.livekit.dev",
@@ -37,18 +38,13 @@ public class RoomServiceTests
         var configMock = new Mock<IConfiguration>();
         configMock.Setup(c => c["AppSettings:BaseUrl"]).Returns("https://api.test.com");
 
-        // Mock UserManager
-        var store = new Mock<IUserStore<ApplicationUser>>();
-        var userManager = new Mock<UserManager<ApplicationUser>>(
-            store.Object, null!, null!, null!, null!, null!, null!, null!, null!);
-
         return new RoomService(
             _roomRepoMock.Object,
             _mediatorMock.Object,
             _uploadImageMock.Object,
             configMock.Object,
             _pushServiceMock.Object,
-            userManager.Object,
+            _userManagerMock.Object,
             _liveKitServiceMock.Object,
             Options.Create(_liveKitSettings),
             _eventTrackerMock.Object,
@@ -169,40 +165,43 @@ public class RoomServiceTests
     }
 
     [Fact]
-    public async Task JoinRoomAsync_PrivateRoom_ReturnsNullToken()
+    public async Task JoinRoomAsync_PrivateRoomWithoutToken_ReturnsForbiddenAndPersistsNothing()
     {
-        // Arrange
         var roomId = Guid.NewGuid();
         var userId = Guid.NewGuid();
         var hostId = Guid.NewGuid();
+        var caller = new ApplicationUser { Id = userId, Status = UserStatus.Active, FirstName = "Guest", LastName = "User" };
         var room = new Room
         {
             Id = roomId,
             Status = RoomStatus.Live,
             IsPrivate = true,
+            InviteToken = "AbCdEfGhIjKlMnOpQrStUv",
+            RequireHostApproval = true,
             TotalCapacity = 50,
             HostId = hostId,
             Host = new ApplicationUser { Id = hostId, FirstName = "Host", LastName = "User" }
         };
 
         _roomRepoMock.Setup(r => r.GetByIdAsync(roomId)).ReturnsAsync(room);
-        _roomRepoMock.Setup(r => r.GetRoomParticipantsAsync(roomId))
-            .ReturnsAsync(new List<RoomParticipant>()); // No existing participant
-        _roomRepoMock.Setup(r => r.AddParticipantAsync(It.IsAny<RoomParticipant>())).Returns(Task.CompletedTask);
-        _roomRepoMock.Setup(r => r.SaveChangesAsync()).Returns(Task.CompletedTask);
-        _roomRepoMock.Setup(r => r.AddNotificationsAsync(It.IsAny<IEnumerable<Notification>>())).Returns(Task.CompletedTask);
+        _roomRepoMock.Setup(r => r.GetParticipantAsync(roomId, userId)).ReturnsAsync((RoomParticipant?)null);
+        _userManagerMock.Setup(u => u.FindByIdAsync(userId.ToString())).ReturnsAsync(caller);
+        _userManagerMock.Setup(u => u.IsInRoleAsync(caller, AppRoles.Admin)).ReturnsAsync(false);
 
         var service = CreateService();
 
-        // Act
         var result = await service.JoinRoomAsync(roomId, userId);
 
-        // Assert
-        Assert.True(result.Succeeded);
-        Assert.NotNull(result.Data);
-        Assert.Null(result.Data!.LiveKitToken); // Token should be null for pending approval
-        Assert.Null(result.Data.LiveKitServerUrl);
-        Assert.Contains("waiting for approval", result.Message!);
+        Assert.False(result.Succeeded);
+        Assert.Equal(System.Net.HttpStatusCode.Forbidden, result.StatusCode);
+        Assert.Equal("This room is private. Join using the invite link.", result.Message);
+        Assert.Null(result.Data);
+        _roomRepoMock.Verify(r => r.AddParticipantAsync(It.IsAny<RoomParticipant>()), Times.Never);
+        _roomRepoMock.Verify(r => r.UpdateParticipantAsync(It.IsAny<RoomParticipant>()), Times.Never);
+        _roomRepoMock.Verify(r => r.AddNotificationsAsync(It.IsAny<IEnumerable<Notification>>()), Times.Never);
+        _roomRepoMock.Verify(r => r.SaveChangesAsync(), Times.Never);
+        _mediatorMock.Verify(m => m.Publish(It.IsAny<INotification>(), It.IsAny<CancellationToken>()), Times.Never);
+        _mediatorMock.Verify(m => m.Publish(It.IsAny<object>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]

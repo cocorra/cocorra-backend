@@ -16,6 +16,9 @@ using Microsoft.Extensions.Options;
 using Cocorra.BLL.Services.NotificationService;
 using Microsoft.AspNetCore.Identity;
 using Cocorra.BLL.Services.EventTracking;
+using Cocorra.BLL.Services.RoomInviteService;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace Cocorra.BLL.Services.RoomService;
 
@@ -32,6 +35,7 @@ public class RoomService : ResponseHandler, IRoomService
     private readonly IEventTracker _eventTracker;
     private readonly ILogger<RoomService> _logger;
     private readonly IAuditLogService? _auditLog;
+    private readonly InviteSettings _inviteSettings;
 
     private static readonly HashSet<int> AllowedDurations = new() { 2, 3 };
 
@@ -46,8 +50,9 @@ public class RoomService : ResponseHandler, IRoomService
         IOptions<LiveKitSettings> liveKitSettings,
         IEventTracker eventTracker,
         ILogger<RoomService> logger,
-        // Optional so existing direct callers keep compiling; DI always supplies IAuditLogService.
-        IAuditLogService? auditLog = null)
+        // Optional so existing direct callers keep compiling; DI always supplies both.
+        IAuditLogService? auditLog = null,
+        IOptions<InviteSettings>? inviteSettings = null)
     {
         _roomRepo = roomRepo;
         _mediator = mediator;
@@ -60,6 +65,7 @@ public class RoomService : ResponseHandler, IRoomService
         _eventTracker = eventTracker;
         _logger = logger;
         _auditLog = auditLog;
+        _inviteSettings = inviteSettings?.Value ?? new InviteSettings();
     }
 
     private Task RecordAuditAsync(AuditEntry entry) =>
@@ -74,37 +80,13 @@ public class RoomService : ResponseHandler, IRoomService
         return roles is { Count: > 0 } ? string.Join(",", roles) : null;
     }
 
-    private string? BuildFullUrl(string? relativePath)
-    {
-        if (string.IsNullOrWhiteSpace(relativePath))
-            return null;
-            
-        if (relativePath.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || 
-            relativePath.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
-        {
-            return relativePath;
-        }
-        
-        return $"{_baseUrl}/{relativePath.Replace("\\", "/").TrimStart('/')}";
-    }
+    private string? BuildFullUrl(string? relativePath) => RoomPresentation.BuildMediaUrl(_baseUrl, relativePath);
 
-    private static string? ResolveDisplayNameOrNull(
-        string? firstName,
-        string? lastName,
-        string? userName,
-        string? email)
-    {
-        var fullName = $"{firstName} {lastName}".Trim();
-        if (!string.IsNullOrWhiteSpace(fullName)) return fullName;
-        if (!string.IsNullOrWhiteSpace(userName)) return userName.Trim();
-        if (!string.IsNullOrWhiteSpace(email)) return email.Trim();
-        return null;
-    }
+    private static string? ResolveDisplayNameOrNull(string? firstName, string? lastName, string? userName, string? email) =>
+        RoomPresentation.ResolveDisplayNameOrNull(firstName, lastName, userName, email);
 
     private static string ResolveFullName(ApplicationUser? user, string fallback = "Unknown") =>
-        user == null
-            ? fallback
-            : ResolveDisplayNameOrNull(user.FirstName, user.LastName, user.UserName, user.Email) ?? fallback;
+        RoomPresentation.ResolveFullName(user, fallback);
 
     public async Task<Response<Guid>> CreateRoomAsync(CreateRoomDto dto, Guid hostId, IFormFile? roomImage = null)
     {
@@ -147,6 +129,9 @@ public class RoomService : ResponseHandler, IRoomService
                 StageCapacity = dto.StageCapacity,
                 DefaultSpeakerDurationMinutes = dto.DefaultSpeakerDurationMinutes,
                 IsPrivate = dto.IsPrivate,
+                ShowInPublicFeed = !dto.IsPrivate || dto.ShowInPublicFeed,
+                InviteToken = dto.IsPrivate ? InviteCodeGenerator.Generate() : null,
+                RequireHostApproval = dto.IsPrivate && (dto.RequireHostApproval ?? true),
                 SelectionMode = dto.SelectionMode,
                 HostId = hostId,
                 StartDate = status == RoomStatus.Scheduled ? scheduledStartUtc!.Value : now,
@@ -206,14 +191,31 @@ public class RoomService : ResponseHandler, IRoomService
                 hostId,
                 null,
                 room.RoomTitle,
-                new { title = room.RoomTitle })
+                new
+                {
+                    title = room.RoomTitle,
+                    isPrivate = room.IsPrivate,
+                    showInPublicFeed = room.ShowInPublicFeed,
+                    requireHostApproval = room.RequireHostApproval
+                })
             {
                 Category = AuditCategories.Room,
                 EntityType = AuditEntityTypes.Room,
                 EntityId = room.Id.ToString()
             });
 
-            return Success(room.Id);
+            var created = Success(room.Id);
+            if (room.InviteToken != null)
+            {
+                created.Meta = new RoomShareLinkDto
+                {
+                    RoomId = room.Id,
+                    InviteToken = room.InviteToken,
+                    ShareUrl = _inviteSettings.BuildPrivateRoomShareUrl(room.InviteToken)
+                };
+            }
+
+            return created;
         }
         catch (Exception ex)
         {
@@ -221,10 +223,22 @@ public class RoomService : ResponseHandler, IRoomService
         }
     }
 
-    public async Task<Response<JoinRoomResultDto>> JoinRoomAsync(Guid roomId, Guid userId)
+    public Task<Response<JoinRoomResultDto>> JoinRoomAsync(Guid roomId, Guid userId) =>
+        JoinRoomAsync(roomId, userId, inviteToken: null);
+
+    public async Task<Response<JoinRoomResultDto>> JoinRoomAsync(Guid roomId, Guid userId, string? inviteToken)
     {
         var room = await _roomRepo.GetByIdAsync(roomId);
         if (room == null) return NotFound<JoinRoomResultDto>("Room not found.");
+
+        // Before the status checks, so a caller without the link learns nothing about the room.
+        var admission = PrivateRoomAdmission.Admitted;
+        if (room.IsPrivate)
+        {
+            var (decision, refusal) = await DecidePrivateAdmissionAsync(room, userId, inviteToken);
+            if (refusal != null) return refusal;
+            admission = decision;
+        }
 
         if (room.Status == RoomStatus.Scheduled)
         {
@@ -239,61 +253,48 @@ public class RoomService : ResponseHandler, IRoomService
         var activeCount = allParticipants.Count(p => p.Status == ParticipantStatus.Active || p.Status == ParticipantStatus.PendingApproval);
 
         var existingParticipant = allParticipants.FirstOrDefault(p => p.UserId == userId);
-
-        // Helper to resolve display name for token generation
-        string ResolveName(RoomParticipant p) =>
-            ResolveFullName(p.User);
-
-        // Only the host and people on stage can use their microphone
-        bool ResolveCanPublish(RoomParticipant p) =>
-            room.HostId == p.UserId || p.IsOnStage;
+        var mustWaitForHost = admission == PrivateRoomAdmission.AwaitingHost;
 
         if (existingParticipant != null)
         {
             if (existingParticipant.Status == ParticipantStatus.Active)
-            {
-                var name = ResolveName(existingParticipant);
-                var canPublish = ResolveCanPublish(existingParticipant);
-                var token = _liveKitService.GenerateToken(roomId, userId, name, canPublish);
-                return Success(new JoinRoomResultDto
-                {
-                    LiveKitToken = token,
-                    LiveKitServerUrl = _liveKitSettings.ServerUrl,
-                    RoomName = roomId.ToString(),
-                    IceServers = _liveKitSettings.IceServers
-                });
-            }
+                return Success(IssueMediaAccess(room, existingParticipant, ResolveFullName(existingParticipant.User)));
+
             if (existingParticipant.Status == ParticipantStatus.Kicked) return BadRequest<JoinRoomResultDto>("You are banned from this room.");
 
-            if (activeCount >= room.TotalCapacity) return BadRequest<JoinRoomResultDto>("Room is full.");
+            // Knocking again changes nothing and must not re-notify the host.
+            if (mustWaitForHost && existingParticipant.Status == ParticipantStatus.PendingApproval)
+                return Success(AwaitingHostResult(), message: AwaitingHostMessage);
+
+            var holdsSeat = existingParticipant.Status == ParticipantStatus.PendingApproval;
+            if (!holdsSeat && activeCount >= room.TotalCapacity) return BadRequest<JoinRoomResultDto>("Room is full.");
 
             var isHost = room.HostId == userId;
-            existingParticipant.Status = (room.IsPrivate && !isHost) ? ParticipantStatus.PendingApproval : ParticipantStatus.Active;
-            existingParticipant.JoinedAt = DateTime.UtcNow;
+            if (existingParticipant.Status == ParticipantStatus.Left && !mustWaitForHost)
+            {
+                existingParticipant.LastJoinedAt = DateTime.UtcNow;
+                existingParticipant.RejoinCount++;
+                existingParticipant.LeftAt = null;
+            }
+            else
+            {
+                existingParticipant.JoinedAt = DateTime.UtcNow;
+            }
+
+            existingParticipant.Status = mustWaitForHost ? ParticipantStatus.PendingApproval : ParticipantStatus.Active;
             existingParticipant.IsOnStage = isHost;
             existingParticipant.IsMuted = !isHost;
+            existingParticipant.IsHandRaised = false;
 
             await _roomRepo.UpdateParticipantAsync(existingParticipant);
             await _roomRepo.SaveChangesAsync();
 
-            if (room.IsPrivate && !isHost)
-            {
-                _eventTracker.Track(EventTypes.RoomJoinRequested, userId, new { roomId });
-                return Success(new JoinRoomResultDto(), message: "Request sent.");
-            }
-            else
-            {
-                var name = ResolveName(existingParticipant);
-                var canPublish = ResolveCanPublish(existingParticipant);
-                var token = _liveKitService.GenerateToken(roomId, userId, name, canPublish);
-                return Success(new JoinRoomResultDto
-                {
-                    LiveKitToken = token,
-                    LiveKitServerUrl = _liveKitSettings.ServerUrl,
-                    RoomName = roomId.ToString(),
-                    IceServers = _liveKitSettings.IceServers
-                }, message: "Rejoined successfully.");
-            }
+            if (mustWaitForHost)
+                return await QueueForHostAsync(room, userId, existingParticipant.User);
+
+            return Success(
+                IssueMediaAccess(room, existingParticipant, ResolveFullName(existingParticipant.User)),
+                message: "Rejoined successfully.");
         }
 
         if (activeCount >= room.TotalCapacity)
@@ -309,55 +310,113 @@ public class RoomService : ResponseHandler, IRoomService
             JoinedAt = DateTime.UtcNow,
             IsOnStage = newIsHost,
             IsMuted = !newIsHost,
-            Status = (room.IsPrivate && !newIsHost) ? ParticipantStatus.PendingApproval : ParticipantStatus.Active
+            Status = mustWaitForHost ? ParticipantStatus.PendingApproval : ParticipantStatus.Active
         };
-        if (room.IsPrivate && !newIsHost)
-        {
-            var notification = new Notification
-            {
-                UserId = room.HostId, 
-                Title = "New Join Request 🚪",
-                Message = "Someone has requested to join your private room.",
-                Type = NotificationType.RoomReminder, 
-                ReferenceId = room.Id,
-                CreatedAt = DateTime.UtcNow,
-                IsRead = false
-            };
-            await _mediator.Publish(new UserRequestedToJoinRoomEvent(room.HostId, userId, roomId));
-            await _roomRepo.AddNotificationsAsync(new List<Notification> { notification });
-
-            var hostUser = await _userManager.FindByIdAsync(room.HostId.ToString());
-            if (!string.IsNullOrEmpty(hostUser?.FcmToken))
-            {
-                var data = new Dictionary<string, string> { { "type", "room" }, { "roomId", room.Id.ToString() } };
-                await _pushService.SendPushNotificationAsync(hostUser.FcmToken, notification.Title, notification.Message, data);
-            }
-        }
 
         await _roomRepo.AddParticipantAsync(newParticipant);
         await _roomRepo.SaveChangesAsync();
 
-        if (room.IsPrivate && !newIsHost)
-        {
-            _eventTracker.Track(EventTypes.RoomJoinRequested, userId, new { roomId });
-            return Success(new JoinRoomResultDto(), message: "Request sent, waiting for approval.");
-        }
-        else
-        {
-            // Fetch the user info for the display name
-            var user = await _userManager.FindByIdAsync(userId.ToString());
-            var displayName = ResolveFullName(user);
-            var canPublish = ResolveCanPublish(newParticipant);
-            var token = _liveKitService.GenerateToken(roomId, userId, displayName, canPublish);
-            return Success(new JoinRoomResultDto
-            {
-                LiveKitToken = token,
-                LiveKitServerUrl = _liveKitSettings.ServerUrl,
-                RoomName = roomId.ToString(),
-                IceServers = _liveKitSettings.IceServers
-            }, message: "Joined successfully.");
-        }
+        var user = await _userManager.FindByIdAsync(userId.ToString());
+        if (mustWaitForHost)
+            return await QueueForHostAsync(room, userId, user);
+
+        return Success(IssueMediaAccess(room, newParticipant, ResolveFullName(user)), message: "Joined successfully.");
     }
+
+    private const string PrivateRoomRefusal = "This room is private. Join using the invite link.";
+    private const string AwaitingHostMessage = "Request sent, waiting for approval.";
+
+    private enum PrivateRoomAdmission
+    {
+        Admitted,
+        AwaitingHost
+    }
+
+    /// <summary>
+    /// A kick or a declined request outranks everything, the token included. Active or Left
+    /// rows were admitted earlier (RoomHub.JoinRoom re-activates Left rows on reconnect without
+    /// coming here), so neither a rotated link nor host approval sends them back to the door;
+    /// the host kicks anyone who should not be there.
+    /// </summary>
+    private async Task<(PrivateRoomAdmission Decision, Response<JoinRoomResultDto>? Refusal)> DecidePrivateAdmissionAsync(
+        Room room, Guid userId, string? inviteToken)
+    {
+        var participant = await _roomRepo.GetParticipantAsync(room.Id, userId);
+        if (participant?.Status == ParticipantStatus.Kicked)
+            return (default, Forbidden<JoinRoomResultDto>("You are banned from this room."));
+        if (participant?.Status == ParticipantStatus.Rejected)
+            return (default, Forbidden<JoinRoomResultDto>("The host declined your request to join this room."));
+
+        if (room.HostId == userId)
+            return (PrivateRoomAdmission.Admitted, null);
+
+        var user = await _userManager.FindByIdAsync(userId.ToString());
+        if (user == null || user.Status != UserStatus.Active)
+            return (default, Forbidden<JoinRoomResultDto>("Your account is not active."));
+
+        if (await _userManager.IsInRoleAsync(user, AppRoles.Admin))
+            return (PrivateRoomAdmission.Admitted, null);
+
+        if (participant?.Status is ParticipantStatus.Active or ParticipantStatus.Left)
+            return (PrivateRoomAdmission.Admitted, null);
+
+        if (!InviteTokenMatches(room.InviteToken, inviteToken))
+            return (default, Forbidden<JoinRoomResultDto>(PrivateRoomRefusal));
+
+        return (room.RequireHostApproval ? PrivateRoomAdmission.AwaitingHost : PrivateRoomAdmission.Admitted, null);
+    }
+
+    private static bool InviteTokenMatches(string? expected, string? supplied) =>
+        expected != null
+        && InviteCodeGenerator.IsWellFormed(supplied)
+        && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(expected), Encoding.UTF8.GetBytes(supplied!));
+
+    private JoinRoomResultDto IssueMediaAccess(Room room, RoomParticipant participant, string displayName)
+    {
+        var canPublish = room.HostId == participant.UserId || participant.IsOnStage;
+        return new JoinRoomResultDto
+        {
+            LiveKitToken = _liveKitService.GenerateToken(room.Id, participant.UserId, displayName, canPublish),
+            LiveKitServerUrl = _liveKitSettings.ServerUrl,
+            RoomName = room.Id.ToString(),
+            IceServers = _liveKitSettings.IceServers
+        };
+    }
+
+    private static JoinRoomResultDto AwaitingHostResult() => new() { AwaitingHostApproval = true };
+
+    private async Task<Response<JoinRoomResultDto>> QueueForHostAsync(Room room, Guid userId, ApplicationUser? requester)
+    {
+        var notification = new Notification
+        {
+            UserId = room.HostId,
+            Title = "New Join Request 🚪",
+            Message = "Someone has requested to join your private room.",
+            Type = NotificationType.RoomReminder,
+            ReferenceId = room.Id,
+            CreatedAt = DateTime.UtcNow,
+            IsRead = false
+        };
+        await _roomRepo.AddNotificationsAsync(new List<Notification> { notification });
+        await _roomRepo.SaveChangesAsync();
+
+        await _mediator.Publish(new UserRequestedToJoinRoomEvent(room.HostId, userId, room.Id)
+        {
+            UserName = ResolveFullName(requester, fallback: "User"),
+            ProfilePicture = BuildFullUrl(requester?.ProfilePicturePath)
+        });
+
+        var hostUser = await _userManager.FindByIdAsync(room.HostId.ToString());
+        if (!string.IsNullOrEmpty(hostUser?.FcmToken))
+        {
+            var data = new Dictionary<string, string> { { "type", "room" }, { "roomId", room.Id.ToString() } };
+            await _pushService.SendPushNotificationAsync(hostUser.FcmToken, notification.Title, notification.Message, data);
+        }
+
+        _eventTracker.Track(EventTypes.RoomJoinRequested, userId, new { roomId = room.Id });
+        return Success(AwaitingHostResult(), message: AwaitingHostMessage);
+    }
+
     public async Task<Response<bool>> ApproveUserAsync(Guid roomId, Guid targetUserId, Guid hostId)
     {
         var room = await _roomRepo.GetByIdAsync(roomId);
@@ -371,21 +430,18 @@ public class RoomService : ResponseHandler, IRoomService
             return NotFound<bool>("User request not found.");
 
         if (participant.Status == ParticipantStatus.Active)
-            return Success(true, "User is already active in the room.");
+            return Success(true, message: "User is already active in the room.");
+
+        if (participant.Status != ParticipantStatus.PendingApproval)
+            return BadRequest<bool>("This user has no pending join request.");
+
+        if (room.Status != RoomStatus.Live)
+            return BadRequest<bool>("This room is not live.");
 
         participant.Status = ParticipantStatus.Active;
         await _roomRepo.UpdateParticipantAsync(participant);
 
-        var notification = new Notification
-        {
-            UserId = targetUserId,
-            Title = "Request Approved ✅",
-            Message = $"Your request to join the room '{room.RoomTitle}' has been approved! You can enter now.",
-            Type = NotificationType.RoomReminder, 
-            ReferenceId = room.Id,
-            CreatedAt = DateTime.UtcNow,
-            IsRead = false
-        };
+        var notification = RoomPresentation.JoinApprovedNotification(room, targetUserId);
         await _roomRepo.AddNotificationsAsync(new List<Notification> { notification });
 
         var approvedUser = await _userManager.FindByIdAsync(targetUserId.ToString());
@@ -411,7 +467,7 @@ public class RoomService : ResponseHandler, IRoomService
         });
 
         await _mediator.Publish(new UserApprovedToJoinRoomEvent(targetUserId, roomId));
-        return Success(true, "User approved successfully.");
+        return Success(true, message: "User approved successfully.");
     }
     public async Task<Response<RoomStateDto>> GetRoomStateAsync(Guid roomId, Guid currentUserId)
     {
@@ -496,6 +552,8 @@ public class RoomService : ResponseHandler, IRoomService
             StageCapacity = room.StageCapacity,
             Category = room.Category,
             CategoryName = room.Category.ToString(),
+            IsPrivate = room.IsPrivate,
+            RequireHostApproval = room.RequireHostApproval,
             IsOnStage = isCallerOnStage,
             Participants = activeParticipants.Select(p => new ParticipantStateDto
             {
@@ -517,7 +575,7 @@ public class RoomService : ResponseHandler, IRoomService
 
     public async Task<Response<IEnumerable<RoomSummaryDto>>> GetRoomsFeedAsync(Guid currentUserId, RoomCategory? categoryId = null, int pageNumber = 1, int pageSize = 20)
     {
-        var activeRooms = await _roomRepo.GetActiveRoomsAsync(categoryId, pageNumber, pageSize);
+        var activeRooms = await _roomRepo.GetActiveRoomsAsync(currentUserId, categoryId, pageNumber, pageSize);
         if (!activeRooms.Any())
             return Success<IEnumerable<RoomSummaryDto>>(Enumerable.Empty<RoomSummaryDto>());
 
@@ -569,7 +627,8 @@ public class RoomService : ResponseHandler, IRoomService
             ListenersCount = room.Status == RoomStatus.Live
                 ? (participantCounts.TryGetValue(room.Id, out var c) ? c : 0)
                 : (reminderCounts.TryGetValue(room.Id, out var rc) ? rc : 0),
-            IsReminderSetByMe = userReminders.Contains(room.Id)
+            IsReminderSetByMe = userReminders.Contains(room.Id),
+            IsPrivate = room.IsPrivate
         }).ToList();
 
         return Success<IEnumerable<RoomSummaryDto>>(resultList);
@@ -1072,6 +1131,7 @@ public class RoomService : ResponseHandler, IRoomService
         HostProfilePicture = row.Room.Host != null ? BuildFullUrl(row.Room.Host.ProfilePicturePath) : null,
         RoomImage = BuildFullUrl(row.Room.ImagePath),
         ListenersCount = row.ListenersCount,
-        IsReminderSetByMe = false
+        IsReminderSetByMe = false,
+        IsPrivate = row.Room.IsPrivate
     };
 }
