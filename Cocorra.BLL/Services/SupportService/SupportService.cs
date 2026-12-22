@@ -185,6 +185,9 @@ namespace Cocorra.BLL.Services.SupportService
 
         public async Task<Response<string>> SubmitReportAsync(Guid reporterId, SubmitReportDto dto)
         {
+            if (dto.IsPrivateChat == true && (dto.ReportedUserId == null || dto.ReportedRoomId != null))
+                return BadRequest<string>("Private chat reports require a user target without a room.");
+
             if (dto.ReportedUserId == null && dto.ReportedRoomId == null)
                 return BadRequest<string>("You must specify a user or a room to report.");
 
@@ -199,6 +202,7 @@ namespace Cocorra.BLL.Services.SupportService
             var report = new Report
             {
                 ReporterId = reporterId,
+                IsPrivateChat = dto.IsPrivateChat,
                 ReportedUserId = dto.ReportedUserId,
                 ReportedRoomId = dto.ReportedRoomId,
                 Category = dto.Category,
@@ -347,6 +351,7 @@ namespace Cocorra.BLL.Services.SupportService
             Severity = report.Severity,
             SeverityName = report.Severity?.ToString(),
             Source = report.Source.ToString(),
+            IsPrivateChat = report.IsPrivateChat,
             ReportedTextRoomId = report.ReportedTextRoomId,
             ReportedTextRoomTitle = report.ReportedTextRoom?.Title,
             ReportedTextRoomMessageId = report.ReportedTextRoomMessageId,

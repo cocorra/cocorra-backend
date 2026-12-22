@@ -750,6 +750,9 @@ namespace Cocorra.DAL.Migrations
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<bool?>("IsPrivateChat")
+                        .HasColumnType("bit");
+
                     b.Property<Guid?>("MatchedDictionaryEntryId")
                         .HasColumnType("uniqueidentifier");
 

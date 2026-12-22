@@ -235,6 +235,32 @@ public class SupportServiceTests
         Assert.Contains("must specify a user or a room", result.Message);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public async Task PrivateChatReportsRequireOnlyAUserTarget(bool hasUser, bool hasRoom)
+    {
+        var target = Guid.NewGuid();
+        var response = await _service.SubmitReportAsync(Guid.NewGuid(), new SubmitReportDto
+        {
+            IsPrivateChat = true, ReportedUserId = hasUser ? target : null,
+            ReportedRoomId = hasRoom ? Guid.NewGuid() : null, Description = "Chat complaint"
+        });
+        if (hasUser && !hasRoom)
+        {
+            Assert.True(response.Succeeded);
+            _supportRepoMock.Verify(r => r.AddReportAsync(It.Is<Report>(report =>
+                report.IsPrivateChat == true && report.ReportedUserId == target)), Times.Once);
+        }
+        else
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            _supportRepoMock.Verify(r => r.AddReportAsync(It.IsAny<Report>()), Times.Never);
+        }
+    }
+
     [Fact]
     public async Task SubmitReportAsync_ValidUserReport_SavesReportAndTracksEvent()
     {
