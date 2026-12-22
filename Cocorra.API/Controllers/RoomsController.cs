@@ -190,7 +190,8 @@ namespace Cocorra.API.Controllers
             [FromQuery] bool? hasFeedback = null,
             [FromQuery] AdminRoomSortField? sortBy = null,
             [FromQuery] SortDirection? sortDir = null,
-            [FromQuery] bool? isPrivate = null)
+            [FromQuery] bool? isPrivate = null,
+            [FromQuery] RoomCompletion? completionStatus = null)
         {
             var query = BuildAdminRoomListQuery(
                 AdminRoomScope.Ended,
@@ -204,7 +205,7 @@ namespace Cocorra.API.Controllers
                 hasFeedback,
                 sortBy ?? AdminRoomSortField.Date,
                 sortDir ?? SortDirection.Desc,
-                isPrivate);
+                isPrivate) with { CompletionStatus = completionStatus };
 
             var response = await _roomService.GetAdminRoomsAsync(query);
             return StatusCode((int)response.StatusCode, response);
@@ -228,7 +229,8 @@ namespace Cocorra.API.Controllers
             [FromQuery] bool? hasFeedback = null,
             [FromQuery] AdminRoomSortField? sortBy = null,
             [FromQuery] SortDirection? sortDir = null,
-            [FromQuery] bool? isPrivate = null)
+            [FromQuery] bool? isPrivate = null,
+            [FromQuery] RoomCompletion? completionStatus = null)
         {
             var query = BuildAdminRoomListQuery(
                 AdminRoomScope.Active,
@@ -242,7 +244,7 @@ namespace Cocorra.API.Controllers
                 hasFeedback,
                 sortBy ?? AdminRoomSortField.Status,
                 sortDir ?? SortDirection.Asc,
-                isPrivate);
+                isPrivate) with { CompletionStatus = completionStatus };
 
             var response = await _roomService.GetAdminRoomsAsync(query);
             return StatusCode((int)response.StatusCode, response);

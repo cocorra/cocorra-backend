@@ -244,6 +244,10 @@ public class AdminRoomListTests : IDisposable
 
     // Regression for Nov 2026 production report: ordering by UpdatedAt placed a Nov 15 room above Nov 28/27.
     [Fact]
+    public Task BroadcastBoundariesOnSqlite() =>
+        AdminRoomListSqlServerTests.AssertBroadcastBoundaries(_context);
+
+    [Fact]
     public async Task GetAdminRoomsAsync_HistoryWithNewerUpdatedAtOnOlderStartDate_OrdersByStartDateDesc()
     {
         var host = await SeedUserAsync("Host", "One");

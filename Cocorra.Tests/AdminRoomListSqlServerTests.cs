@@ -28,6 +28,94 @@ public sealed class AdminRoomListSqlServerTests : IClassFixture<AdminRoomListSql
     public AdminRoomListSqlServerTests(SqlServerDatabase database) => _database = database;
 
     [LocalDbFact]
+    public async Task BroadcastBoundariesOnMigratedDatabase()
+    {
+        await _database.ResetAsync();
+        await using var context = _database.CreateContext();
+        await AssertBroadcastBoundaries(context);
+    }
+
+    internal static async Task AssertBroadcastBoundaries(AppDbContext context)
+    {
+        var host = await SeedUserAsync(context, "Test", "Host");
+        var service = CreateService(context);
+        var scheduled = await SeedRoomAsync(context, host.Id, RoomStatus.Scheduled, DateTime.UtcNow, "Lifecycle");
+        Assert.False((await service.StartScheduledRoomAsync(scheduled.Id, Guid.NewGuid())).Succeeded);
+        Assert.True((await service.StartScheduledRoomAsync(scheduled.Id, host.Id)).Succeeded);
+        await context.Entry(scheduled).ReloadAsync();
+        var started = scheduled.ActualStartedAtUtc;
+        Assert.NotNull(started);
+        Assert.Equal(scheduled.WentLiveAt, started);
+        Assert.Equal(120, scheduled.InitialBookedDurationMinutes);
+        scheduled.DurationHours = 3;
+        await context.SaveChangesAsync();
+        Assert.False((await service.StartScheduledRoomAsync(scheduled.Id, host.Id)).Succeeded);
+        Assert.True((await service.EndRoomAsync(scheduled.Id, host.Id)).Succeeded);
+        await context.Entry(scheduled).ReloadAsync();
+        Assert.Equal(started, scheduled.ActualStartedAtUtc);
+        Assert.True(scheduled.ActualEndedAtUtc >= started);
+        Assert.Equal(120, scheduled.InitialBookedDurationMinutes);
+
+        var start = new DateTime(2026, 12, 1, 23, 59, 0, DateTimeKind.Utc);
+        foreach (var seconds in new[] { -1, 0, 299, 300, 2699, 2700, 5400 })
+        {
+            var room = await SeedRoomAsync(context, host.Id, RoomStatus.Ended, start, seconds.ToString());
+            if (seconds < 0) continue;
+            room.InitialBookedDurationMinutes = seconds == 5400 ? 120 : 60;
+            room.ActualStartedAtUtc = start;
+            room.ActualEndedAtUtc = start.AddSeconds(seconds);
+            if (seconds == 299) await SeedParticipantsAsync(context, room.Id, 5, ParticipantStatus.Active);
+            if (seconds == 300) await SeedParticipantsAsync(context, room.Id, 2, ParticipantStatus.Active);
+        }
+        await SeedRoomAsync(context, host.Id, RoomStatus.Scheduled, start, "Scheduled");
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+        var repository = new RoomRepository(context);
+        foreach (var (state, titles) in new Dictionary<RoomCompletion, string[]>
+        {
+            [RoomCompletion.IncompleteUnder75] = ["0", "299", "300", "2699"],
+            [RoomCompletion.Dropped] = ["0", "299"],
+            [RoomCompletion.Partial] = ["300", "2699"],
+            [RoomCompletion.Completed] = ["2700", "5400"],
+            [RoomCompletion.Untracked] = ["-1"]
+        })
+        {
+            var query = HistoryQuery(sortBy: AdminRoomSortField.ActualDuration, sortDir: SortDirection.Asc)
+                with { CompletionStatus = state, From = start, To = start.AddDays(1) };
+            var (count, rows) = await repository.GetAdminRoomsPageAsync(query);
+            Assert.Equal(titles.Length, count);
+            Assert.Equal(titles, rows.Select(x => x.Room.RoomTitle));
+            var reverse = await repository.GetAdminRoomsPageAsync(query with
+            {
+                SortBy = AdminRoomSortField.CompletionPercent, SortDir = SortDirection.Desc, PageSize = 1
+            });
+            Assert.Equal(count, reverse.TotalCount);
+            Assert.Equal(rows.Last().Percent, Assert.Single(reverse.Items).Percent);
+        }
+        var analytics = await new Cocorra.DAL.Repository.AnalyticsRepository.AnalyticsRepository(context)
+            .GetRoomAnalyticsAsync(start, start.AddDays(1));
+        Assert.Equal(0.4, analytics.AvgParticipantsPerRoom);
+        Assert.Equal(2, analytics.CompletedSessions);
+        Assert.Equal(4, analytics.IncompleteSessions);
+        Assert.Equal(2, analytics.DroppedSessions);
+        Assert.Equal(1, analytics.NeverWentLive);
+
+        var live = await SeedRoomAsync(context, host.Id, RoomStatus.Live, start, "Live");
+        live.InitialBookedDurationMinutes = 60;
+        live.ActualStartedAtUtc = DateTime.UtcNow.AddMinutes(-46);
+        var fresh = await SeedRoomAsync(context, host.Id, RoomStatus.Live, start, "Fresh");
+        fresh.InitialBookedDurationMinutes = 60;
+        fresh.ActualStartedAtUtc = DateTime.UtcNow.AddMinutes(-1);
+        await context.SaveChangesAsync();
+        var completed = await repository.GetAdminRoomsPageAsync(FeedQuery() with { CompletionStatus = RoomCompletion.Completed });
+        Assert.Equal(live.Id, Assert.Single(completed.Items).Room.Id);
+        var ongoing = await repository.GetAdminRoomsPageAsync(FeedQuery() with { CompletionStatus = RoomCompletion.InProgress });
+        Assert.Equal(fresh.Id, Assert.Single(ongoing.Items).Room.Id);
+        var incomplete = await repository.GetAdminRoomsPageAsync(FeedQuery() with { CompletionStatus = RoomCompletion.IncompleteUnder75 });
+        Assert.Empty(incomplete.Items);
+    }
+
+    [LocalDbFact]
     public async Task GetAdminRoomsAsync_SqlServerSearch_MatchesCaseInsensitivelyCategoryNameAndLiteralPercent()
     {
         await _database.ResetAsync();

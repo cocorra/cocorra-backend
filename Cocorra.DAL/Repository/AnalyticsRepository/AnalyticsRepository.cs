@@ -1,4 +1,5 @@
 using Cocorra.DAL.Data;
+using Cocorra.DAL.Repository.RoomRepository;
 using Cocorra.DAL.DTOS.AnalyticsDto;
 using Cocorra.DAL.Enums;
 using Cocorra.DAL.Models;
@@ -27,18 +28,19 @@ namespace Cocorra.DAL.Repository.AnalyticsRepository
             DateTime to,
             int topN = 10)
         {
-            var rooms = await _context.Rooms
+            var rooms = await Broadcast.Measure(_context.Rooms
                 .AsNoTracking()
-                .Where(r => r.StartDate >= from && r.StartDate <= to)
-                .Select(r => new
+                .Where(r => r.StartDate >= from && r.StartDate <= to), DateTime.UtcNow)
+                .Select(b => new
                 {
-                    r.Id,
-                    r.RoomTitle,
-                    r.Category,
-                    r.Status,
-                    r.IsPrivate,
-                    r.DurationHours,
-                    ParticipantCount = r.Participants.Count
+                    b.State,
+                    b.Room.Id,
+                    b.Room.RoomTitle,
+                    b.Room.Category,
+                    b.Room.Status,
+                    b.Room.IsPrivate,
+                    b.Room.DurationHours,
+                    ParticipantCount = b.Room.Participants.Count
                 })
                 .ToListAsync();
 
@@ -84,7 +86,14 @@ namespace Cocorra.DAL.Repository.AnalyticsRepository
                 PublicRooms = rooms.Count(r => !r.IsPrivate),
                 // M-205, matching the contract's formula exactly.
                 RoomsGoneLive = rooms.Count(r => r.Status != RoomStatus.Scheduled),
-                AvgParticipantsPerRoom = Math.Round(rooms.Average(r => (double)r.ParticipantCount), 2),
+                CompletedSessions = rooms.Count(r => r.State == RoomCompletion.Completed),
+                IncompleteSessions = rooms.Count(r => r.State is RoomCompletion.Dropped or RoomCompletion.Partial),
+                DroppedSessions = rooms.Count(r => r.State == RoomCompletion.Dropped),
+                UntrackedSessions = rooms.Count(r => r.State == RoomCompletion.Untracked),
+                NeverWentLive = rooms.Count(r => r.State == RoomCompletion.NeverWentLive),
+                AvgParticipantsPerRoom = Math.Round(rooms
+                    .Where(r => r.State is not (RoomCompletion.Dropped or RoomCompletion.NeverWentLive))
+                    .Select(r => (double)r.ParticipantCount).DefaultIfEmpty().Average(), 2),
                 // TRUST-09: AvgDurationHours removed — Room.DurationHours is a host-typed
                 // scheduling field, not an observed duration. See RoomAnalyticsDto.
                 RoomsByCategory = categoryGroups,
