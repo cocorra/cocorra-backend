@@ -1,3 +1,4 @@
+using Cocorra.DAL.DTOS;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -42,9 +43,13 @@ namespace Cocorra.BLL.Services.ContentModeration
 
             var filtered = ApplyFilters(_db.WordDictionaryEntries.AsNoTracking(), query);
             var totalCount = await filtered.CountAsync();
-            var entries = await filtered
-                .OrderBy(e => e.Term)
-                .ThenBy(e => e.Id)
+            var ordered = query.SortBy switch
+            {
+                "date" => filtered.OrderPage(e => e.CreatedAt, e => e.Id, query.SortDir),
+                "severity" => filtered.OrderPage(e => e.Severity, e => e.Id, query.SortDir),
+                _ => filtered.OrderPage(e => e.Term, e => e.Id, query.SortDir)
+            };
+            var entries = await ordered
                 .Skip((pageNumber - 1) * pageSize)
                 .Take(pageSize)
                 .Select(e => new WordDictionaryEntryDto

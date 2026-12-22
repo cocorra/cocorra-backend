@@ -44,7 +44,7 @@ namespace Cocorra.BLL.Services.RecycleBin
             var pageSize = Math.Clamp(query.PageSize, 1, MaxPageSize);
             var search = string.IsNullOrWhiteSpace(query.Search) ? null : query.Search.Trim();
 
-            var page = await handler.ListAsync(search, pageNumber, pageSize);
+            var page = await handler.ListAsync(search, pageNumber, pageSize, query);
             await FillDeleterNamesAsync(page.Items);
 
             return Paginated(page.Items, page.TotalCount, pageNumber, pageSize);

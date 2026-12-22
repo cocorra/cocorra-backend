@@ -1,3 +1,4 @@
+using Cocorra.DAL.DTOS;
 using Cocorra.DAL.Models;
 using Cocorra.DAL.Repository.GenericRepository;
 using System;
@@ -20,6 +21,6 @@ namespace Cocorra.DAL.Repository.RoomFeedbackRepository
         Task<Dictionary<int, int>> GetRatingCountsAsync(Guid roomId);
 
         /// <summary>Newest first, with Room and User loaded.</summary>
-        Task<(int TotalCount, List<RoomFeedback> Items)> GetPagedAsync(Guid? roomId, int? rating, int pageNumber, int pageSize);
+        Task<(int TotalCount, List<RoomFeedback> Items)> GetPagedAsync(Guid? roomId, int? rating, int pageNumber, int pageSize, ListFilters? filters = null);
     }
 }

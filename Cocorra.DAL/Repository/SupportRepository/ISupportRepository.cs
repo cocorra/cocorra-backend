@@ -1,3 +1,4 @@
+using Cocorra.DAL.DTOS;
 using Cocorra.DAL.DTOS.ReportDto;
 using System;
 using System.Collections.Generic;
@@ -24,7 +25,7 @@ namespace Cocorra.DAL.Repository.SupportRepository
         Task<Dictionary<Guid, List<string>>> GetRoleNamesByUserIdsAsync(IReadOnlyCollection<Guid> userIds);
         Task<SupportTicket?> GetTicketByIdAsync(Guid ticketId);
         Task<SupportTicket?> GetTicketDetailsByIdAsync(Guid ticketId);
-        Task<(int TotalCount, List<SupportTicket> Items)> GetPagedTicketsAsync(SupportTicketType? type, SupportTicketStatus? status, int pageNumber, int pageSize, bool excludeAdmins = false);
+        Task<(int TotalCount, List<SupportTicket> Items)> GetPagedTicketsAsync(SupportTicketType? type, SupportTicketStatus? status, int pageNumber, int pageSize, bool excludeAdmins = false, ListFilters? filters = null);
         Task UpdateTicketAsync(SupportTicket ticket);
         Task UpdateReportAsync(Report report);
 

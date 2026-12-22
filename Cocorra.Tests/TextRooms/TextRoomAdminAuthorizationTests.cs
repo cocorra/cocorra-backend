@@ -17,6 +17,40 @@ namespace Cocorra.Tests.TextRooms
         public void Dispose() => _host.Dispose();
 
         [Theory]
+        [InlineData(Cocorra.DAL.Enums.SortDirection.Asc, "Alpha")]
+        [InlineData(Cocorra.DAL.Enums.SortDirection.Desc, "Zulu")]
+        public async Task FilteredOverviewAndSchedulesOrderBeforePaging(Cocorra.DAL.Enums.SortDirection direction, string expected) =>
+            await AssertFilteredOverviewAndSchedulesOrderBeforePaging(_host, direction, expected);
+
+        internal static async Task AssertFilteredOverviewAndSchedulesOrderBeforePaging(TextRoomTestHost host,
+            Cocorra.DAL.Enums.SortDirection direction, string expected)
+        {
+            var admin = TextRoomTestHost.AdminActor(await host.CreateUserAsync(AppRoles.Admin));
+            foreach (var name in new[] { "Zulu", "Alpha", "Excluded" })
+            {
+                var title = name == "Excluded" ? name : "Match " + name;
+                await TextRoomTestFixtures.CreateRoomAsync(host, admin, TextRoomTestFixtures.ValidRoomDto(title));
+                await TextRoomTestFixtures.CreateScheduleAsync(host, admin, TextRoomTestFixtures.ValidScheduleDto(title));
+            }
+            var filters = new Cocorra.DAL.DTOS.TextRoomFilters
+            {
+                Search = "Match", SortBy = "title", SortDir = direction, PageSize = 1
+            };
+            var rooms = await host.With<ITextRoomAdminService, Response<TextRoomOverviewDto>>(s =>
+                s.GetOverviewAsync(admin, filters));
+            Assert.Equal(2, rooms.Data!.TotalCount);
+            Assert.Equal("Match " + expected, Assert.Single(rooms.Data.Rooms).Title);
+            var schedules = await host.With<ITextRoomAdminService, Response<System.Collections.Generic.List<TextRoomScheduleDto>>>(s =>
+                s.GetSchedulesAsync(filters));
+            Assert.Equal("Match " + expected, Assert.Single(schedules.Data!).Name);
+            filters.PageNumber = 3;
+            var empty = await host.With<ITextRoomAdminService, Response<TextRoomOverviewDto>>(s =>
+                s.GetOverviewAsync(admin, filters));
+            Assert.Empty(empty.Data!.Rooms);
+            Assert.Equal(2, empty.Data.TotalCount);
+        }
+
+        [Theory]
         [InlineData("CreateRoom")]
         [InlineData("UpdateRoom")]
         [InlineData("CloseRoom")]

@@ -79,9 +79,9 @@ namespace Cocorra.API.Controllers
         }
 
         [HttpGet(Router.RolesRouting.GetUsersInRole)]
-        public async Task<IActionResult> GetUsersInRole([FromRoute] string roleName)
+        public async Task<IActionResult> GetUsersInRole([FromRoute] string roleName, [FromQuery] Cocorra.DAL.DTOS.AccountFilters? filters = null)
         {
-            var result = await _rolesService.GetUsersInRoleAsync(roleName);
+            var result = await _rolesService.GetUsersInRoleAsync(roleName, filters);
 
             if (!result.Succeeded) return BadRequest(result);
 

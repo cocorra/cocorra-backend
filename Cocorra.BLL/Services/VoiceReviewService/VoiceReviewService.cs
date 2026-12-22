@@ -1,3 +1,4 @@
+using Cocorra.DAL.DTOS;
 using Cocorra.BLL.Base;
 using Cocorra.BLL.Services.AdminService;
 using Cocorra.BLL.Services.AuditLogs;
@@ -57,19 +58,19 @@ namespace Cocorra.BLL.Services.VoiceReviewService
             _shortRefKey = Encoding.UTF8.GetBytes(jwtKey);
         }
 
-        public async Task<PagedResponse<VoiceReviewItemDto>> GetPendingAsync(int pageNumber = 1, int pageSize = 20)
+        public async Task<PagedResponse<VoiceReviewItemDto>> GetPendingAsync(int pageNumber = 1, int pageSize = 20, AccountFilters? filters = null, bool allowEmail = false)
         {
             pageNumber = Math.Max(1, pageNumber);
             pageSize = Math.Clamp(pageSize, 1, MaxPageSize);
 
-            var (totalCount, records) = await _userRepository.GetPendingVoiceReviewsAsync(pageNumber, pageSize);
+            var (totalCount, records) = await _userRepository.GetPendingVoiceReviewsAsync(pageNumber, pageSize, filters, allowEmail);
 
             var items = records.Select(r => new VoiceReviewItemDto
             {
                 ReviewId = ProtectReviewId(r.UserId),
                 ShortRef = ComputeShortRef(r.UserId),
                 SubmittedAtUtc = r.SubmittedAtUtc,
-                Status = UserStatus.Pending.ToString(),
+                Status = r.Status.ToString(),
                 HasVoice = _fileUrls.HasFile(r.VoiceVerificationPath)
             }).ToList();
 

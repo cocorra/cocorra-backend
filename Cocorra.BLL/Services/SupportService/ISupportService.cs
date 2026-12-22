@@ -1,3 +1,4 @@
+using Cocorra.DAL.DTOS;
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
@@ -17,7 +18,7 @@ namespace Cocorra.BLL.Services.SupportService
         Task<PagedResponse<ReportDetailsDto>> GetFilteredReportsAsync(ReportListQuery query, bool callerIsAdmin);
         Task<Response<ReportDetailsDto>> GetReportByIdAsync(Guid reportId, Guid callerId, bool callerIsAdmin);
         Task<Response<string>> UpdateReportStatusAsync(Guid reportId, string newStatus, string? reason, Guid callerId, bool callerIsAdmin);
-        Task<PagedResponse<SupportTicketDetailsDto>> GetAdminTicketsAsync(SupportTicketType? type, SupportTicketStatus? status, int pageNumber, int pageSize, bool callerIsAdmin);
+        Task<PagedResponse<SupportTicketDetailsDto>> GetAdminTicketsAsync(SupportTicketType? type, SupportTicketStatus? status, int pageNumber, int pageSize, bool callerIsAdmin, ListFilters? filters = null);
         Task<Response<SupportTicketDetailsDto>> GetTicketByIdAsync(Guid ticketId, Guid callerId, bool callerIsAdmin);
         Task<Response<string>> UpdateTicketStatusAsync(Guid ticketId, SupportTicketStatus newStatus, string? reason, Guid callerId, bool callerIsAdmin);
         /// <summary>A fresh presigned URL to a report's screenshot; NotFound when there is none.</summary>

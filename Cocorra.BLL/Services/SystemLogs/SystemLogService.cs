@@ -41,6 +41,7 @@ namespace Cocorra.BLL.Services.SystemLogs
             var (totalCount, items) = await _systemLogRepo.GetPagedAsync(new SystemLogQueryDto
             {
                 Level = level,
+                SortDir = query.SortDir,
                 Search = LogText.NormalizeSearch(query.Search),
                 From = from,
                 To = to,

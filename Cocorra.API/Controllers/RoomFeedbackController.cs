@@ -61,12 +61,12 @@ namespace Cocorra.API.Controllers
             [FromQuery] Guid? roomId,
             [FromQuery] int? rating,
             [FromQuery] int pageNumber = 1,
-            [FromQuery] int pageSize = 10)
+            [FromQuery] int pageSize = 10, [FromQuery] Cocorra.DAL.DTOS.ListFilters? filters = null)
         {
             pageNumber = Math.Max(1, pageNumber);
             pageSize = Math.Clamp(pageSize, 1, 50);
 
-            var result = await _feedbackService.GetAdminFeedbackAsync(roomId, rating, pageNumber, pageSize);
+            var result = await _feedbackService.GetAdminFeedbackAsync(roomId, rating, pageNumber, pageSize, filters);
             return StatusCode((int)result.StatusCode, result);
         }
     }

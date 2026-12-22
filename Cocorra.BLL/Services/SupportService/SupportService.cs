@@ -1,3 +1,4 @@
+using Cocorra.DAL.DTOS;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -461,10 +462,10 @@ namespace Cocorra.BLL.Services.SupportService
         }
 
         public async Task<PagedResponse<SupportTicketDetailsDto>> GetAdminTicketsAsync(
-            SupportTicketType? type, SupportTicketStatus? status, int pageNumber, int pageSize, bool callerIsAdmin)
+            SupportTicketType? type, SupportTicketStatus? status, int pageNumber, int pageSize, bool callerIsAdmin, ListFilters? filters = null)
         {
             var (totalCount, tickets) = await _supportRepo.GetPagedTicketsAsync(
-                type, status, pageNumber, pageSize, excludeAdmins: !callerIsAdmin);
+                type, status, pageNumber, pageSize, excludeAdmins: !callerIsAdmin, filters: filters);
 
             var items = tickets.Select(t => MapToTicketDetailsDto(t, callerIsAdmin)).ToList();
 

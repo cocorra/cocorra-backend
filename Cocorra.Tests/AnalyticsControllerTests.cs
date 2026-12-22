@@ -27,6 +27,25 @@ public class AnalyticsControllerTests
     }
 
     [Fact]
+    public void RegistryFiltersByTrustAndSearchAndReversesMatchingKeys()
+    {
+        var controller = CreateController();
+        string[] Keys(string direction)
+        {
+            var response = controller.GetMetricsRegistry("Verified", "m-", "key", direction);
+            var body = System.Text.Json.JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(response).Value);
+            var rows = body.GetProperty("data").EnumerateArray().ToArray();
+            Assert.All(rows, row => Assert.Equal("Verified", row.GetProperty("trustLevel").GetString()));
+            return rows.Select(row => row.GetProperty("metricKey").GetString()!).ToArray();
+        }
+
+        var keys = Keys("Asc");
+        Assert.True(keys.Length > 1);
+        Assert.Equal(keys.Order(StringComparer.Ordinal), keys);
+        Assert.Equal(keys.Reverse(), Keys("Desc"));
+    }
+
+    [Fact]
     public async Task GetPlatformSummary_ReturnsOk()
     {
         // Arrange

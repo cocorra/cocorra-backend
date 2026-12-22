@@ -1,3 +1,4 @@
+using Cocorra.DAL.DTOS;
 using Cocorra.DAL.Data;
 using Cocorra.DAL.Models;
 using Cocorra.DAL.Repository.GenericRepository;
@@ -82,7 +83,7 @@ namespace Cocorra.DAL.Repository.RoomFeedbackRepository
                 .ToDictionaryAsync(x => x.Rating, x => x.Count);
         }
 
-        public async Task<(int TotalCount, List<RoomFeedback> Items)> GetPagedAsync(Guid? roomId, int? rating, int pageNumber, int pageSize)
+        public async Task<(int TotalCount, List<RoomFeedback> Items)> GetPagedAsync(Guid? roomId, int? rating, int pageNumber, int pageSize, ListFilters? filters = null)
         {
             var query = _dbContext.RoomFeedbacks.AsNoTracking().AsQueryable();
 
@@ -92,13 +93,17 @@ namespace Cocorra.DAL.Repository.RoomFeedbackRepository
             if (rating.HasValue)
                 query = query.Where(f => f.Rating == rating.Value);
 
+            if (filters?.From is DateTime from) query = query.Where(f => f.CreatedAt >= from);
+            if (filters?.To is DateTime to) query = query.Where(f => f.CreatedAt < to);
+            if (filters?.Search?.Trim() is { Length: > 0 } term)
+                query = query.Where(f => f.Room!.RoomTitle.Contains(term) || (f.Comment != null && f.Comment.Contains(term))
+                    || (f.User!.FirstName + " " + f.User.LastName).Contains(term));
             var totalCount = await query.CountAsync();
 
             var items = await query
                 .Include(f => f.Room)
                 .Include(f => f.User)
-                .OrderByDescending(f => f.CreatedAt)
-                .ThenByDescending(f => f.Id)
+                .OrderPage(f => f.CreatedAt, f => f.Id, filters?.SortDir ?? Cocorra.DAL.Enums.SortDirection.Desc)
                 .Skip((pageNumber - 1) * pageSize)
                 .Take(pageSize)
                 .ToListAsync();

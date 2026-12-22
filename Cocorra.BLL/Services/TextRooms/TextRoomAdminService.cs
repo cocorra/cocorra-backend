@@ -1,3 +1,4 @@
+using Cocorra.DAL.DTOS;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -43,24 +44,35 @@ namespace Cocorra.BLL.Services.TextRooms
             _time = time;
         }
 
-        public async Task<Response<TextRoomOverviewDto>> GetOverviewAsync(StaffActor actor)
+        public async Task<Response<TextRoomOverviewDto>> GetOverviewAsync(StaffActor actor, TextRoomFilters? filters = null)
         {
             var now = _time.GetUtcNow().UtcDateTime;
             var canManage = await CanManageRoomsAsync(actor);
 
-            var rooms = await _db.TextRooms
-                .AsNoTracking()
-                .Where(r => r.Status == TextRoomStatus.Active || r.Status == TextRoomStatus.Scheduled)
-                .OrderBy(r => r.CreatedAt)
-                .ThenBy(r => r.Id)
-                .Take(MaxOverviewRooms)
-                .ToListAsync();
+            var query = _db.TextRooms.AsNoTracking();
+            if (filters?.Status is { } status) query = query.Where(r => r.Status == status);
+            else if (filters?.SortBy == null) query = query.Where(r => r.Status != TextRoomStatus.Closed);
+            if (filters?.AlwaysOn is bool mode) query = query.Where(r => r.Settings.IsAlwaysOn == mode);
+            if (filters?.Search?.Trim() is { Length: > 0 } term)
+                query = query.Where(r => r.Title.Contains(term) || (r.Subject != null && r.Subject.Contains(term)));
 
-            var ordered = TextRoomMapper.OrderByFamily(rooms);
-            var overflowCounts = ordered
-                .Where(r => r.ParentRoomId.HasValue)
+            var total = await query.CountAsync();
+            var direction = filters?.SortDir ?? SortDirection.Asc;
+            var sorted = filters?.SortBy switch
+            {
+                "title" => query.OrderPage(r => r.Title, r => r.Id, direction),
+                "activity" => query.OrderPage(r => _db.TextRoomMessages.Count(m => m.TextRoomId == r.Id), r => r.Id, direction),
+                _ => query.OrderPage(r => r.CreatedAt, r => r.Id, direction)
+            };
+            var size = Math.Clamp(filters?.PageSize ?? MaxOverviewRooms, 1, MaxOverviewRooms);
+            var rooms = await sorted.Skip((Math.Clamp(filters?.PageNumber ?? 1, 1, int.MaxValue / size) - 1) * size).Take(size).ToListAsync();
+            var ordered = filters?.SortBy == null ? TextRoomMapper.OrderByFamily(rooms) : rooms;
+            var ids = rooms.Select(r => r.Id).ToList();
+            var overflowCounts = await _db.TextRooms
+                .Where(r => r.ParentRoomId.HasValue && ids.Contains(r.ParentRoomId.Value) && r.Status != TextRoomStatus.Closed)
                 .GroupBy(r => r.ParentRoomId!.Value)
-                .ToDictionary(g => g.Key, g => g.Count());
+                .Select(g => new { Id = g.Key, Count = g.Count() })
+                .ToDictionaryAsync(g => g.Id, g => g.Count);
 
             var participantCounts = await TextRoomMapper.LoadParticipantCountsAsync(
                 _db, ordered.Select(r => r.Id).ToList());
@@ -81,7 +93,8 @@ namespace Cocorra.BLL.Services.TextRooms
             return Success(new TextRoomOverviewDto
             {
                 GlobalOnlineUsers = _presence.GetGlobalOnlineUserCount(),
-                ActiveRoomCount = ordered.Count(r => r.Status == TextRoomStatus.Active),
+                TotalCount = total,
+                ActiveRoomCount = await _db.TextRooms.CountAsync(r => r.Status == TextRoomStatus.Active),
                 ServerTimeUtc = now,
                 Rooms = roomViews,
                 CallerCanManageRooms = canManage
@@ -227,15 +240,23 @@ namespace Cocorra.BLL.Services.TextRooms
             return Success("Text room closed.");
         }
 
-        public async Task<Response<List<TextRoomScheduleDto>>> GetSchedulesAsync()
+        public async Task<Response<List<TextRoomScheduleDto>>> GetSchedulesAsync(TextRoomFilters? filters = null)
         {
-            var schedules = await _db.TextRoomSchedules
-                .AsNoTracking()
-                .OrderBy(s => s.Name)
-                .Take(MaxScheduleList)
-                .ToListAsync();
-
-            return Success(schedules.Select(TextRoomMapper.ToScheduleDto).ToList());
+            var query = _db.TextRoomSchedules.AsNoTracking();
+            if (filters?.Enabled is bool enabled) query = query.Where(s => s.IsEnabled == enabled);
+            if (filters?.AlwaysOn is bool mode) query = query.Where(s => s.Settings.IsAlwaysOn == mode);
+            if (filters?.Search?.Trim() is { Length: > 0 } term) query = query.Where(s => s.Name.Contains(term));
+            var totalCount = await query.CountAsync();
+            var direction = filters?.SortDir ?? SortDirection.Asc;
+            var sorted = filters?.SortBy switch
+            {
+                "date" => query.OrderPage(s => s.CreatedAt, s => s.Id, direction),
+                "activity" => query.OrderPage(s => _db.TextRooms.Count(r => r.ScheduleId == s.Id && r.Status == TextRoomStatus.Active), s => s.Id, direction),
+                _ => query.OrderPage(s => s.Name, s => s.Id, direction)
+            };
+            var size = Math.Clamp(filters?.PageSize ?? MaxScheduleList, 1, MaxScheduleList);
+            var schedules = await sorted.Skip((Math.Clamp(filters?.PageNumber ?? 1, 1, int.MaxValue / size) - 1) * size).Take(size).ToListAsync();
+            return Success(schedules.Select(TextRoomMapper.ToScheduleDto).ToList(), new { totalCount });
         }
 
         public async Task<Response<TextRoomScheduleDto>> CreateScheduleAsync(

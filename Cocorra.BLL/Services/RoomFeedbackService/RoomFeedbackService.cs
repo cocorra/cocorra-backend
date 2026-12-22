@@ -1,3 +1,4 @@
+using Cocorra.DAL.DTOS;
 using System;
 using System.Linq;
 using System.Threading.Tasks;
@@ -145,9 +146,9 @@ namespace Cocorra.BLL.Services.RoomFeedbackService
             });
         }
 
-        public async Task<PagedResponse<AdminRoomFeedbackDto>> GetAdminFeedbackAsync(Guid? roomId, int? rating, int pageNumber, int pageSize)
+        public async Task<PagedResponse<AdminRoomFeedbackDto>> GetAdminFeedbackAsync(Guid? roomId, int? rating, int pageNumber, int pageSize, ListFilters? filters = null)
         {
-            var (totalCount, items) = await _feedbackRepo.GetPagedAsync(roomId, rating, pageNumber, pageSize);
+            var (totalCount, items) = await _feedbackRepo.GetPagedAsync(roomId, rating, pageNumber, pageSize, filters);
 
             var result = items.Select(f => new AdminRoomFeedbackDto
             {

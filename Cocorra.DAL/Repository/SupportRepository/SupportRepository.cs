@@ -224,7 +224,7 @@ namespace Cocorra.DAL.Repository.SupportRepository
         }
 
         public async Task<(int TotalCount, List<SupportTicket> Items)> GetPagedTicketsAsync(
-            SupportTicketType? type, SupportTicketStatus? status, int pageNumber, int pageSize, bool excludeAdmins = false)
+            SupportTicketType? type, SupportTicketStatus? status, int pageNumber, int pageSize, bool excludeAdmins = false, ListFilters? filters = null)
         {
             var query = _dbContext.SupportTickets.AsNoTracking().AsQueryable();
 
@@ -245,12 +245,16 @@ namespace Cocorra.DAL.Repository.SupportRepository
             if (status.HasValue)
                 query = query.Where(t => t.StatusCode == status.Value);
 
+            if (filters?.From is DateTime from) query = query.Where(t => t.CreatedAt >= from);
+            if (filters?.To is DateTime to) query = query.Where(t => t.CreatedAt < to);
+            if (filters?.Search?.Trim() is { Length: > 0 } term)
+                query = query.Where(t => t.Message.Contains(term)
+                    || (t.User!.FirstName + " " + t.User.LastName).Contains(term));
             var totalCount = await query.CountAsync();
 
             var items = await query
                 .Include(t => t.User)
-                .OrderByDescending(t => t.CreatedAt)
-                .ThenByDescending(t => t.Id)
+                .OrderPage(t => t.CreatedAt, t => t.Id, filters?.SortDir ?? SortDirection.Desc)
                 .Skip((pageNumber - 1) * pageSize)
                 .Take(pageSize)
                 .ToListAsync();

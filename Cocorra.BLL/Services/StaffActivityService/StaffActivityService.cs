@@ -79,7 +79,7 @@ namespace Cocorra.BLL.Services.StaffActivityService
                 toUtc,
                 query.TargetUserId,
                 pageNumber,
-                pageSize));
+                pageSize, query.Search, query.SortDir));
 
             var targetIds = logs
                 .Where(l => l.TargetUserId.HasValue)

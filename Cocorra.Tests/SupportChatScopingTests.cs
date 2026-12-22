@@ -827,8 +827,8 @@ public class SupportChatScopingTests : IDisposable
             _inner.GetRoleNamesByUserIdsAsync(userIds);
         public Task<SupportTicket?> GetTicketByIdAsync(Guid ticketId) => _inner.GetTicketByIdAsync(ticketId);
         public Task<SupportTicket?> GetTicketDetailsByIdAsync(Guid ticketId) => _inner.GetTicketDetailsByIdAsync(ticketId);
-        public Task<(int TotalCount, List<SupportTicket> Items)> GetPagedTicketsAsync(SupportTicketType? type, SupportTicketStatus? status, int pageNumber, int pageSize, bool excludeAdmins = false) =>
-            _inner.GetPagedTicketsAsync(type, status, pageNumber, pageSize, excludeAdmins);
+        public Task<(int TotalCount, List<SupportTicket> Items)> GetPagedTicketsAsync(SupportTicketType? type, SupportTicketStatus? status, int pageNumber, int pageSize, bool excludeAdmins = false, Cocorra.DAL.DTOS.ListFilters? filters = null) =>
+            _inner.GetPagedTicketsAsync(type, status, pageNumber, pageSize, excludeAdmins, filters);
         public Task UpdateTicketAsync(SupportTicket ticket) => _inner.UpdateTicketAsync(ticket);
         public Task UpdateReportAsync(Report report) => _inner.UpdateReportAsync(report);
         public Task<SupportChat?> GetUserOpenChatAsync(string userId) => _inner.GetUserOpenChatAsync(userId);
