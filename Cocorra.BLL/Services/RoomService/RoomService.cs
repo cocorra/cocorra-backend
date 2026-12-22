@@ -142,6 +142,8 @@ public class RoomService : ResponseHandler, IRoomService
                 CreatedAt = now,
                 ImagePath = imagePath,
                 DurationHours = dto.DurationHours,
+                InitialBookedDurationMinutes = dto.DurationHours * 60,
+                ActualStartedAtUtc = status == RoomStatus.Live ? now : null,
                 Category = dto.Category
             };
 
@@ -651,7 +653,9 @@ public class RoomService : ResponseHandler, IRoomService
         room.Status = RoomStatus.Live;
         // Go-live path 2 of 2. This is the path StartDate is wrong for — the host may be
         // starting hours after the scheduled time, and StartDate is never updated to match.
-        room.WentLiveAt = DateTime.UtcNow;
+        room.ActualStartedAtUtc ??= DateTime.UtcNow;
+        room.WentLiveAt = room.ActualStartedAtUtc;
+        room.InitialBookedDurationMinutes ??= room.DurationHours * 60;
         await _roomRepo.UpdateAsync(room);
 
         // Go-live path 2 of 2.
@@ -802,6 +806,12 @@ public class RoomService : ResponseHandler, IRoomService
         if (room.Status == RoomStatus.Ended || room.Status == RoomStatus.Cancelled)
             return BadRequest<string>("This room has already ended.");
 
+        if (room.Status == RoomStatus.Live)
+        {
+            room.ActualStartedAtUtc ??= room.WentLiveAt;
+            room.ActualEndedAtUtc ??= DateTime.UtcNow;
+        }
+        room.InitialBookedDurationMinutes ??= room.DurationHours * 60;
         room.Status = RoomStatus.Ended;
 
         // The room is terminal now, so the grace window is moot. Cleared so a stale timestamp
@@ -1124,6 +1134,10 @@ public class RoomService : ResponseHandler, IRoomService
         Status = row.Room.Status,
         ScheduledStartDate = row.Room.StartDate,
         DurationHours = row.Room.DurationHours,
+        InitialBookedDurationMinutes = row.Room.InitialBookedDurationMinutes,
+        ActualDurationSeconds = row.Seconds,
+        CompletionPercent = row.Percent,
+        CompletionStatus = row.State.ToString(),
         Category = row.Room.Category,
         CategoryName = row.Room.Category.ToString(),
         HostId = row.Room.HostId,

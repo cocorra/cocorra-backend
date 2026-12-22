@@ -1,3 +1,4 @@
+using Cocorra.DAL.DTOS;
 using Cocorra.DAL.DTOS.AdminDto;
 using System;
 using System.Collections.Generic;
@@ -5,7 +6,7 @@ using System.Threading.Tasks;
 
 namespace Cocorra.DAL.Repository.UserRepository
 {
-    public sealed record PendingVoiceReviewRecord(Guid UserId, DateTime SubmittedAtUtc, string VoiceVerificationPath);
+    public sealed record PendingVoiceReviewRecord(Guid UserId, DateTime SubmittedAtUtc, string? VoiceVerificationPath, Cocorra.DAL.Enums.UserStatus Status = Cocorra.DAL.Enums.UserStatus.Pending);
 
     public sealed record UserIdentitySummary(Guid UserId, string FullName, string? Email);
 
@@ -15,11 +16,11 @@ namespace Cocorra.DAL.Repository.UserRepository
             string? search,
             int pageNumber,
             int pageSize,
-            bool excludeAdmins = false);
+            bool excludeAdmins = false, AccountFilters? filters = null);
 
         Task<(int TotalCount, List<PendingVoiceReviewRecord> Items)> GetPendingVoiceReviewsAsync(
             int pageNumber,
-            int pageSize);
+            int pageSize, AccountFilters? filters = null, bool allowEmail = false);
 
         Task<Dictionary<Guid, UserIdentitySummary>> GetUserIdentitiesByIdsAsync(IEnumerable<Guid> userIds);
     }

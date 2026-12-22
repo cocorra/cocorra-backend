@@ -8,5 +8,7 @@ public enum AdminRoomSortField
     Title,
     Category,
     Host,
-    Status
+    Status,
+    ActualDuration,
+    CompletionPercent
 }

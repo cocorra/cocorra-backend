@@ -14,7 +14,9 @@ namespace Cocorra.DAL.Repository.AuditLogRepository
         DateTime? ToUtc,
         Guid? TargetUserId,
         int PageNumber,
-        int PageSize);
+        int PageSize,
+        string? Search = null,
+        Cocorra.DAL.Enums.SortDirection SortDir = Cocorra.DAL.Enums.SortDirection.Desc);
 
     public sealed record AuditActionStateAggregate(
         string Action,

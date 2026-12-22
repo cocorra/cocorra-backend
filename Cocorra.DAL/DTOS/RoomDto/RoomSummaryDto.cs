@@ -1,4 +1,5 @@
 using System;
+using System.Text.Json.Serialization;
 using Cocorra.DAL.Enums;
 
 namespace Cocorra.DAL.DTOS.RoomDto
@@ -11,6 +12,14 @@ namespace Cocorra.DAL.DTOS.RoomDto
 
         public RoomStatus Status { get; set; }
         public DateTime? ScheduledStartDate { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public double? ActualDurationSeconds { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public double? CompletionPercent { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? CompletionStatus { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public int? InitialBookedDurationMinutes { get; set; }
         public int DurationHours { get; set; }
         public RoomCategory Category { get; set; }
         public string CategoryName { get; set; } = string.Empty;

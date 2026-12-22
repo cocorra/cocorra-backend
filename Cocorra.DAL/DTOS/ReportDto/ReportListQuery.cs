@@ -12,5 +12,8 @@ namespace Cocorra.DAL.DTOS.ReportDto
         ModerationSeverity? Severity,
         bool PrioritySort,
         int PageNumber,
-        int PageSize);
+        int PageSize)
+    {
+        public ReportFilters? Filters { get; init; }
+    }
 }

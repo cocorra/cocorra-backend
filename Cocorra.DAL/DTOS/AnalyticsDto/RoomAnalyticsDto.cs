@@ -27,6 +27,11 @@ namespace Cocorra.DAL.DTOS.AnalyticsDto
         public int TotalRooms { get; set; }
         public int ScheduledRooms { get; set; }
         public int ActiveRooms { get; set; }
+        public int CompletedSessions { get; set; }
+        public int IncompleteSessions { get; set; }
+        public int DroppedSessions { get; set; }
+        public int UntrackedSessions { get; set; }
+        public int NeverWentLive { get; set; }
         public int EndedRooms { get; set; }
 
         public int PrivateRooms { get; set; }

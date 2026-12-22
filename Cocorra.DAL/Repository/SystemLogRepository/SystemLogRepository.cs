@@ -1,3 +1,4 @@
+using Cocorra.DAL.DTOS;
 using Cocorra.DAL.Data;
 using Cocorra.DAL.DTOS.LogsDto;
 using Cocorra.DAL.Models;
@@ -37,8 +38,7 @@ namespace Cocorra.DAL.Repository.SystemLogRepository
             var totalCount = await logs.CountAsync();
 
             var items = await logs
-                .OrderByDescending(l => l.TimestampUtc)
-                .ThenByDescending(l => l.Id)
+                .OrderPage(l => l.TimestampUtc, l => l.Id, query.SortDir)
                 .Skip((query.PageNumber - 1) * query.PageSize)
                 .Take(query.PageSize)
                 .ToListAsync();

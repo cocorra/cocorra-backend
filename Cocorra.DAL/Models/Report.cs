@@ -11,6 +11,7 @@ namespace Cocorra.DAL.Models
         [ForeignKey(nameof(ReporterId))]
         public virtual ApplicationUser? Reporter { get; set; }
 
+        public bool? IsPrivateChat { get; set; }
         public Guid? ReportedUserId { get; set; }
         [ForeignKey(nameof(ReportedUserId))]
         public virtual ApplicationUser? ReportedUser { get; set; }

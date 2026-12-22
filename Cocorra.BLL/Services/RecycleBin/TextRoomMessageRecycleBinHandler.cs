@@ -31,9 +31,9 @@ namespace Cocorra.BLL.Services.RecycleBin
 
         public Task<int> CountAsync() => Binned.CountAsync();
 
-        public async Task<RecycleBinPage> ListAsync(string? search, int pageNumber, int pageSize)
+        public async Task<RecycleBinPage> ListAsync(string? search, int pageNumber, int pageSize, RecycleBinQueryDto? filters = null)
         {
-            var query = Binned.AsNoTracking();
+            var query = Binned.AsNoTracking().FilterDeletions(filters);
             if (search is not null)
             {
                 var lowered = search.ToLower();
@@ -42,7 +42,7 @@ namespace Cocorra.BLL.Services.RecycleBin
 
             var totalCount = await query.CountAsync();
             var rows = await query
-                .NewestDeletedPage(m => m.Id, pageNumber, pageSize)
+                .DeletedPage(m => m.Id, pageNumber, pageSize, filters)
                 .Select(m => new
                 {
                     m.Id,

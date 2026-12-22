@@ -1,4 +1,10 @@
 using System.Net;
+using Cocorra.DAL.DTOS;
+using Cocorra.DAL.DTOS.LogsDto;
+using Cocorra.DAL.DTOS.ReportDto;
+using Cocorra.DAL.Repository.AuditLogRepository;
+using Cocorra.DAL.Repository.UserRepository;
+using Cocorra.DAL.Repository.SupportRepository;
 using Cocorra.BLL.Base;
 using Cocorra.BLL.Services.EventTracking;
 using Cocorra.BLL.Services.LiveKit;
@@ -26,6 +32,216 @@ public sealed class AdminRoomListSqlServerTests : IClassFixture<AdminRoomListSql
     private readonly SqlServerDatabase _database;
 
     public AdminRoomListSqlServerTests(SqlServerDatabase database) => _database = database;
+
+    [LocalDbFact]
+    public async Task ListFiltersOnMigratedDatabase()
+    {
+        await _database.ResetAsync();
+        await using var context = _database.CreateContext();
+        await using var transaction = await context.Database.BeginTransactionAsync();
+        await AssertAccountFilters(context);
+        await AssertModerationFilters(context);
+    }
+
+    internal static async Task AssertAccountFilters(AppDbContext context)
+    {
+        var repository = new UserRepository(context);
+        var first = await SeedUserAsync(context, "Zara", "Test", email: "privateonly@example.test");
+        var second = await SeedUserAsync(context, "Anna", "Test");
+        var deleted = await SeedUserAsync(context, "Gone", "Test");
+        var role = new IdentityRole<Guid>("Coach") { Id = Guid.NewGuid(), NormalizedName = "COACH" };
+        context.Roles.Add(role);
+        foreach (var user in new[] { first, second, deleted })
+        {
+            context.UserRoles.Add(new IdentityUserRole<Guid> { UserId = user.Id, RoleId = role.Id });
+            user.Status = UserStatus.Pending;
+            user.VoiceVerificationPath = "Uploads/Voices/sample.m4a";
+        }
+        deleted.Status = UserStatus.Deleted;
+        first.CreatedAt = DateTime.UtcNow.AddDays(-1);
+        second.CreatedAt = first.CreatedAt.AddHours(1);
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var filters = new AccountFilters
+        {
+            Status = UserStatus.Pending, Role = "Coach", SortBy = "name", SortDir = SortDirection.Asc, HasVoice = true,
+            From = first.CreatedAt, To = second.CreatedAt.AddSeconds(1)
+        };
+        var asc = await repository.GetPaginatedUsersWithRolesAsync("Test", 1, 1, true, filters);
+        Assert.Equal(2, asc.TotalCount);
+        Assert.Equal(second.Id.ToString(), Assert.Single(asc.Users).Id);
+        filters.SortDir = SortDirection.Desc;
+        var desc = await repository.GetPaginatedUsersWithRolesAsync("Test", 1, 1, true, filters);
+        Assert.Equal(first.Id.ToString(), Assert.Single(desc.Users).Id);
+        Assert.Equal(0, (await repository.GetPaginatedUsersWithRolesAsync("privateonly", 1, 1, true, filters)).TotalCount);
+        filters.To = second.CreatedAt;
+        Assert.Equal(1, (await repository.GetPaginatedUsersWithRolesAsync(null, 1, 1, true, filters)).TotalCount);
+        filters.Status = UserStatus.Deleted;
+        Assert.Equal(0, (await repository.GetPaginatedUsersWithRolesAsync(null, 1, 1, true, filters)).TotalCount);
+        var reviewer = await SeedUserAsync(context, "Voice", "Queue", email: "queueonly@example.test");
+        reviewer.Status = UserStatus.ReRecord;
+        reviewer.VoiceVerificationPath = null;
+        await context.SaveChangesAsync();
+        var queue = new AccountFilters { Search = "queueonly", Status = UserStatus.ReRecord };
+        Assert.Equal(0, (await repository.GetPendingVoiceReviewsAsync(1, 1, queue)).TotalCount);
+        Assert.Equal(reviewer.Id, Assert.Single((await repository.GetPendingVoiceReviewsAsync(1, 1, queue, true)).Items).UserId);
+        queue.Search = "Voice Queue";
+        queue.Status = null;
+        Assert.Empty((await repository.GetPendingVoiceReviewsAsync(1, 1, queue)).Items);
+        queue.IncludeReRecord = true;
+        Assert.Equal(1, (await repository.GetPendingVoiceReviewsAsync(1, 1, queue)).TotalCount);
+    }
+
+    internal static async Task AssertModerationFilters(AppDbContext context)
+    {
+        var support = new SupportRepository(context);
+        var audit = new AuditLogRepository(context);
+        var reporter = await SeedUserAsync(context, "Case", "Owner");
+        var target = await SeedUserAsync(context, "Test", "Target");
+        var date = new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc);
+        for (int i = 0; i < 3; i++)
+        {
+            var created = date.AddDays(i);
+            context.Reports.Add(new Report
+            {
+                Id = Guid.NewGuid(), ReporterId = reporter.Id, ReportedUserId = i == 2 ? reporter.Id : target.Id,
+                Description = "Reason " + i, CreatedAt = created, Severity = ModerationSeverity.High, Category = ReportCategory.Spam
+            });
+            context.SupportTickets.Add(new SupportTicket
+            {
+                Id = Guid.NewGuid(), UserId = reporter.Id, Message = "Help " + i, CreatedAt = created
+            });
+            context.AuditLogs.Add(new AuditLog
+            {
+                ActorUserId = reporter.Id, OccurredAtUtc = created, Category = "Report", Action = "Update", Reason = "Reason " + i
+            });
+        }
+        context.Reports.Add(new Report
+        {
+            Id = Guid.NewGuid(), ReporterId = reporter.Id, ReportedUserId = target.Id,
+            Description = "Private case", IsPrivateChat = true, Category = ReportCategory.Spam
+        });
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+        var privateCases = await support.GetPagedReportsAsync(new ReportListQuery(null, null, null, false, 1, 1)
+        {
+            Filters = new ReportFilters { TargetType = "privateChat" }
+        }, true);
+        Assert.True(Assert.Single(privateCases.Items).IsPrivateChat);
+        Assert.Equal(1, privateCases.TotalCount);
+        foreach (var direction in new[] { SortDirection.Asc, SortDirection.Desc })
+        {
+            var filters = new ReportFilters
+            {
+                Search = "Reason", TargetType = "user", Source = ReportSource.User, SortBy = "count", SortDir = direction
+            };
+            var reports = await support.GetPagedReportsAsync(new ReportListQuery(null, "Open", ModerationSeverity.High,
+                false, 1, 1) { Filters = filters }, true);
+            Assert.Equal(3, reports.TotalCount);
+            Assert.Equal(direction == SortDirection.Asc ? reporter.Id : target.Id, Assert.Single(reports.Items).ReportedUserId);
+            var range = new ListFilters { Search = "Case Owner", From = date, To = date.AddDays(2), SortDir = direction };
+            var tickets = await support.GetPagedTicketsAsync(null, SupportTicketStatus.Open, 1, 1, true, range);
+            Assert.Equal(2, tickets.TotalCount);
+            var expected = direction == SortDirection.Asc ? date : date.AddDays(1);
+            Assert.Equal(expected, Assert.Single(tickets.Items).CreatedAt);
+            var logs = await audit.GetPagedAsync(new AuditLogQueryDto
+            {
+                ActorUserId = reporter.Id, Search = "Reason", Category = "Report", Action = "Update",
+                From = date, To = range.To, SortDir = direction, PageSize = 1
+            });
+            Assert.Equal(2, logs.TotalCount);
+            Assert.Equal(expected, Assert.Single(logs.Items).OccurredAtUtc);
+        }
+    }
+
+    [LocalDbFact]
+    public async Task BroadcastBoundariesOnMigratedDatabase()
+    {
+        await _database.ResetAsync();
+        await using var context = _database.CreateContext();
+        await AssertBroadcastBoundaries(context);
+    }
+
+    internal static async Task AssertBroadcastBoundaries(AppDbContext context)
+    {
+        var host = await SeedUserAsync(context, "Test", "Host");
+        var service = CreateService(context);
+        var scheduled = await SeedRoomAsync(context, host.Id, RoomStatus.Scheduled, DateTime.UtcNow, "Lifecycle");
+        Assert.False((await service.StartScheduledRoomAsync(scheduled.Id, Guid.NewGuid())).Succeeded);
+        Assert.True((await service.StartScheduledRoomAsync(scheduled.Id, host.Id)).Succeeded);
+        await context.Entry(scheduled).ReloadAsync();
+        var started = scheduled.ActualStartedAtUtc;
+        Assert.NotNull(started);
+        Assert.Equal(scheduled.WentLiveAt, started);
+        Assert.Equal(120, scheduled.InitialBookedDurationMinutes);
+        scheduled.DurationHours = 3;
+        await context.SaveChangesAsync();
+        Assert.False((await service.StartScheduledRoomAsync(scheduled.Id, host.Id)).Succeeded);
+        Assert.True((await service.EndRoomAsync(scheduled.Id, host.Id)).Succeeded);
+        await context.Entry(scheduled).ReloadAsync();
+        Assert.Equal(started, scheduled.ActualStartedAtUtc);
+        Assert.True(scheduled.ActualEndedAtUtc >= started);
+        Assert.Equal(120, scheduled.InitialBookedDurationMinutes);
+
+        var start = new DateTime(2026, 12, 1, 23, 59, 0, DateTimeKind.Utc);
+        foreach (var seconds in new[] { -1, 0, 299, 300, 2699, 2700, 5400 })
+        {
+            var room = await SeedRoomAsync(context, host.Id, RoomStatus.Ended, start, seconds.ToString());
+            if (seconds < 0) continue;
+            room.InitialBookedDurationMinutes = seconds == 5400 ? 120 : 60;
+            room.ActualStartedAtUtc = start;
+            room.ActualEndedAtUtc = start.AddSeconds(seconds);
+            if (seconds == 299) await SeedParticipantsAsync(context, room.Id, 5, ParticipantStatus.Active);
+            if (seconds == 300) await SeedParticipantsAsync(context, room.Id, 2, ParticipantStatus.Active);
+        }
+        await SeedRoomAsync(context, host.Id, RoomStatus.Scheduled, start, "Scheduled");
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+        var repository = new RoomRepository(context);
+        foreach (var (state, titles) in new Dictionary<RoomCompletion, string[]>
+        {
+            [RoomCompletion.IncompleteUnder75] = ["0", "299", "300", "2699"],
+            [RoomCompletion.Dropped] = ["0", "299"],
+            [RoomCompletion.Partial] = ["300", "2699"],
+            [RoomCompletion.Completed] = ["2700", "5400"],
+            [RoomCompletion.Untracked] = ["-1"]
+        })
+        {
+            var query = HistoryQuery(sortBy: AdminRoomSortField.ActualDuration, sortDir: SortDirection.Asc)
+                with { CompletionStatus = state, From = start, To = start.AddDays(1) };
+            var (count, rows) = await repository.GetAdminRoomsPageAsync(query);
+            Assert.Equal(titles.Length, count);
+            Assert.Equal(titles, rows.Select(x => x.Room.RoomTitle));
+            var reverse = await repository.GetAdminRoomsPageAsync(query with
+            {
+                SortBy = AdminRoomSortField.CompletionPercent, SortDir = SortDirection.Desc, PageSize = 1
+            });
+            Assert.Equal(count, reverse.TotalCount);
+            Assert.Equal(rows.Last().Percent, Assert.Single(reverse.Items).Percent);
+        }
+        var analytics = await new Cocorra.DAL.Repository.AnalyticsRepository.AnalyticsRepository(context)
+            .GetRoomAnalyticsAsync(start, start.AddDays(1));
+        Assert.Equal(0.4, analytics.AvgParticipantsPerRoom);
+        Assert.Equal(2, analytics.CompletedSessions);
+        Assert.Equal(4, analytics.IncompleteSessions);
+        Assert.Equal(2, analytics.DroppedSessions);
+        Assert.Equal(1, analytics.NeverWentLive);
+
+        var live = await SeedRoomAsync(context, host.Id, RoomStatus.Live, start, "Live");
+        live.InitialBookedDurationMinutes = 60;
+        live.ActualStartedAtUtc = DateTime.UtcNow.AddMinutes(-46);
+        var fresh = await SeedRoomAsync(context, host.Id, RoomStatus.Live, start, "Fresh");
+        fresh.InitialBookedDurationMinutes = 60;
+        fresh.ActualStartedAtUtc = DateTime.UtcNow.AddMinutes(-1);
+        await context.SaveChangesAsync();
+        var completed = await repository.GetAdminRoomsPageAsync(FeedQuery() with { CompletionStatus = RoomCompletion.Completed });
+        Assert.Equal(live.Id, Assert.Single(completed.Items).Room.Id);
+        var ongoing = await repository.GetAdminRoomsPageAsync(FeedQuery() with { CompletionStatus = RoomCompletion.InProgress });
+        Assert.Equal(fresh.Id, Assert.Single(ongoing.Items).Room.Id);
+        var incomplete = await repository.GetAdminRoomsPageAsync(FeedQuery() with { CompletionStatus = RoomCompletion.IncompleteUnder75 });
+        Assert.Empty(incomplete.Items);
+    }
 
     [LocalDbFact]
     public async Task GetAdminRoomsAsync_SqlServerSearch_MatchesCaseInsensitivelyCategoryNameAndLiteralPercent()

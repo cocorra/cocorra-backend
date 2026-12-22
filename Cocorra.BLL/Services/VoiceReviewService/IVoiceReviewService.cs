@@ -1,3 +1,4 @@
+using Cocorra.DAL.DTOS;
 using System;
 using System.Text.Json.Serialization;
 using System.Threading.Tasks;
@@ -26,7 +27,7 @@ namespace Cocorra.BLL.Services.VoiceReviewService
 
     public interface IVoiceReviewService
     {
-        Task<PagedResponse<VoiceReviewItemDto>> GetPendingAsync(int pageNumber = 1, int pageSize = 20);
+        Task<PagedResponse<VoiceReviewItemDto>> GetPendingAsync(int pageNumber = 1, int pageSize = 20, AccountFilters? filters = null, bool allowEmail = false);
         Task<Response<PrivateFileUrlDto>> GetVoiceUrlAsync(string reviewId);
         Task<VoiceReviewDecisionResponse> DecideAsync(string reviewId, VoiceReviewDecisionDto model, Guid actorUserId);
     }

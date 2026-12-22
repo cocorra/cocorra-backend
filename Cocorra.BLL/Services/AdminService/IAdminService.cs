@@ -1,3 +1,4 @@
+using Cocorra.DAL.DTOS;
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
@@ -15,7 +16,7 @@ namespace Cocorra.BLL.Services.AdminService
             string? search,
             int page = 1,
             int pageSize = 10,
-            bool callerIsAdmin = false);
+            bool callerIsAdmin = false, AccountFilters? filters = null);
 
         Task<Response<UserDto>> GetUserByIdAsync(Guid userId, bool callerIsAdmin = false);
 

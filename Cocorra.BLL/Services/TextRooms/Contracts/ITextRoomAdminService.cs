@@ -1,3 +1,4 @@
+using Cocorra.DAL.DTOS;
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
@@ -15,7 +16,7 @@ namespace Cocorra.BLL.Services.TextRooms
     /// </summary>
     public interface ITextRoomAdminService
     {
-        Task<Response<TextRoomOverviewDto>> GetOverviewAsync(StaffActor actor);
+        Task<Response<TextRoomOverviewDto>> GetOverviewAsync(StaffActor actor, TextRoomFilters? filters = null);
 
         Task<Response<TextRoomStaffViewDto>> GetRoomAsync(Guid roomId);
 
@@ -32,7 +33,7 @@ namespace Cocorra.BLL.Services.TextRooms
         /// <summary>Closes the room and its overflow family; broadcasts TextRoomClosed. Audit: TextRoomClosed.</summary>
         Task<Response<string>> CloseRoomAsync(Guid roomId, string? reason, StaffActor actor);
 
-        Task<Response<List<TextRoomScheduleDto>>> GetSchedulesAsync();
+        Task<Response<List<TextRoomScheduleDto>>> GetSchedulesAsync(TextRoomFilters? filters = null);
 
         /// <summary>TopicPool must hold at least one topic. Audit: TextRoomScheduleChanged (ToState "Created").</summary>
         Task<Response<TextRoomScheduleDto>> CreateScheduleAsync(TextRoomScheduleUpsertDto dto, StaffActor actor);

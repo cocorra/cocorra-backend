@@ -27,6 +27,35 @@ public class WordDictionaryServiceTests : IDisposable
         return TextRoomTestHost.AdminActor(admin);
     }
 
+    [Theory]
+    [InlineData(SortDirection.Asc, "firstword")]
+    [InlineData(SortDirection.Desc, "secondword")]
+    public async Task SeverityOrderingRespectsActiveFilterAndPageSize(SortDirection direction, string expected) =>
+        await AssertSeverityOrderingRespectsActiveFilterAndPageSize(_host, direction, expected);
+
+    internal static async Task AssertSeverityOrderingRespectsActiveFilterAndPageSize(TextRoomTestHost host,
+        SortDirection direction, string expected)
+    {
+        var actor = TextRoomTestHost.AdminActor(await host.CreateUserAsync(AppRoles.Admin));
+        foreach (var term in new[] { "firstword", "secondword", "disabled" })
+        {
+            var added = await host.With<IWordDictionaryService, Response<WordDictionaryEntryDto>>(s =>
+                s.CreateAsync(new WordDictionaryUpsertDto
+                {
+                    Term = term, IsActive = term != "disabled",
+                    Severity = term == "firstword" ? ModerationSeverity.Medium : ModerationSeverity.High
+                }, actor));
+            Assert.True(added.Succeeded);
+        }
+        var result = await host.With<IWordDictionaryService, PagedResponse<WordDictionaryEntryDto>>(s =>
+            s.GetPagedAsync(new WordDictionaryQueryDto
+            {
+                IsActive = true, SortBy = "severity", SortDir = direction, PageSize = 1
+            }));
+        Assert.Equal(2, result.TotalCount);
+        Assert.Equal(expected, Assert.Single(result.Data!).Term);
+    }
+
     [Fact]
     public async Task Mutations_EachRecordExactlyOneWordDictionaryChangedAuditRowWithExpectedState()
     {

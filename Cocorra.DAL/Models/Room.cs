@@ -107,4 +107,7 @@ public class Room : BaseEntity
     /// </para>
     /// </summary>
     public DateTime? WentLiveAt { get; set; }
+    public DateTime? ActualStartedAtUtc { get; set; }
+    public DateTime? ActualEndedAtUtc { get; set; }
+    public int? InitialBookedDurationMinutes { get; set; }
 }

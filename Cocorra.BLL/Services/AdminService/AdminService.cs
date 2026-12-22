@@ -1,3 +1,4 @@
+using Cocorra.DAL.DTOS;
 using Cocorra.BLL.Base;
 using Cocorra.BLL.Services.AuditLogs;
 using Cocorra.BLL.Services.Email;
@@ -525,7 +526,7 @@ namespace Cocorra.BLL.Services.AdminService
             string? search,
             int page = 1,
             int pageSize = 10,
-            bool callerIsAdmin = false)
+            bool callerIsAdmin = false, AccountFilters? filters = null)
         {
             page = Math.Max(1, page);
             pageSize = Math.Clamp(pageSize, 1, 100);
@@ -534,7 +535,7 @@ namespace Cocorra.BLL.Services.AdminService
                 search,
                 page,
                 pageSize,
-                excludeAdmins: !callerIsAdmin);
+                excludeAdmins: !callerIsAdmin, filters: filters);
 
             var list = users.ToList();
 
@@ -553,7 +554,7 @@ namespace Cocorra.BLL.Services.AdminService
         public async Task<Response<UserDto>> GetUserByIdAsync(Guid userId, bool callerIsAdmin = false)
         {
             var user = await _userManager.FindByIdAsync(userId.ToString());
-            if (user == null)
+            if (user == null || user.Status == UserStatus.Deleted)
                 return NotFound<UserDto>(UserNotFoundMessage);
 
             var roles = (await _userManager.GetRolesAsync(user)) ?? Array.Empty<string>();

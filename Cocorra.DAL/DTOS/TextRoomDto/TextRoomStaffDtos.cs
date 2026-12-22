@@ -57,6 +57,7 @@ namespace Cocorra.DAL.DTOS.TextRoomDto
     {
         /// <summary>Distinct users online in any text room right now.</summary>
         public int GlobalOnlineUsers { get; set; }
+        public int TotalCount { get; set; }
         public int ActiveRoomCount { get; set; }
         public DateTime ServerTimeUtc { get; set; }
         /// <summary>Active and Scheduled rooms; overflow instances included, each with its ParentRoomId.</summary>

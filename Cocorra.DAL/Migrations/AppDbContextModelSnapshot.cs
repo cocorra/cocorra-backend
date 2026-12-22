@@ -750,6 +750,9 @@ namespace Cocorra.DAL.Migrations
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<bool?>("IsPrivateChat")
+                        .HasColumnType("bit");
+
                     b.Property<Guid?>("MatchedDictionaryEntryId")
                         .HasColumnType("uniqueidentifier");
 
@@ -893,6 +896,12 @@ namespace Cocorra.DAL.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<DateTime?>("ActualEndedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime?>("ActualStartedAtUtc")
+                        .HasColumnType("datetime2");
+
                     b.Property<int>("Category")
                         .HasColumnType("int");
 
@@ -917,6 +926,9 @@ namespace Cocorra.DAL.Migrations
 
                     b.Property<string>("ImagePath")
                         .HasColumnType("nvarchar(max)");
+
+                    b.Property<int?>("InitialBookedDurationMinutes")
+                        .HasColumnType("int");
 
                     b.Property<string>("InviteToken")
                         .HasMaxLength(32)

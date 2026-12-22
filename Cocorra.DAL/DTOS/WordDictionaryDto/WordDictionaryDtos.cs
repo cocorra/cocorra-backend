@@ -43,6 +43,8 @@ namespace Cocorra.DAL.DTOS.WordDictionaryDto
         public ModerationSeverity? Severity { get; set; }
         public WordAction? Action { get; set; }
         public bool? IsActive { get; set; }
+        public string? SortBy { get; set; }
+        public Cocorra.DAL.Enums.SortDirection SortDir { get; set; } = Cocorra.DAL.Enums.SortDirection.Asc;
         public int PageNumber { get; set; } = 1;
         public int PageSize { get; set; } = 50;
     }

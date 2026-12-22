@@ -18,7 +18,7 @@ namespace Cocorra.BLL.Services.RecycleBin
 
         Task<int> CountAsync();
 
-        Task<RecycleBinPage> ListAsync(string? search, int pageNumber, int pageSize);
+        Task<RecycleBinPage> ListAsync(string? search, int pageNumber, int pageSize, RecycleBinQueryDto? filters = null);
 
         Task<RecycleBinOutcome> RestoreAsync(string id);
 

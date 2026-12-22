@@ -1,3 +1,4 @@
+using Cocorra.DAL.DTOS;
 using Cocorra.DAL.Data;
 using Cocorra.DAL.DTOS.AdminDto;
 using Cocorra.DAL.Enums;
@@ -23,7 +24,7 @@ namespace Cocorra.DAL.Repository.UserRepository
             string? search,
             int pageNumber,
             int pageSize,
-            bool excludeAdmins = false)
+            bool excludeAdmins = false, AccountFilters? filters = null)
         {
             var query = _dbContext.Users.AsNoTracking().Where(u => u.Status != UserStatus.Deleted);
 
@@ -37,6 +38,7 @@ namespace Cocorra.DAL.Repository.UserRepository
                 }
             }
 
+            search = (search ?? filters?.Search)?.Trim();
             if (!string.IsNullOrEmpty(search))
             {
                 // Moderators receive null emails, so restrict their search to names to prevent an email-lookup oracle.
@@ -47,10 +49,28 @@ namespace Cocorra.DAL.Repository.UserRepository
                                        (u.FirstName + " " + u.LastName).Contains(search));
             }
 
+            if (filters?.Status is { } status)
+                query = query.Where(u => u.Status == status);
+            if (filters?.Role is { Length: > 0 } role)
+                query = query.Where(u => _dbContext.UserRoles.Any(ur => ur.UserId == u.Id &&
+                    _dbContext.Roles.Any(r => r.Id == ur.RoleId && r.Name == role)));
+            if (filters?.HasVoice is bool voice)
+                query = query.Where(u => (u.VoiceVerificationPath != null && u.VoiceVerificationPath.Trim() != ""
+                    && !u.VoiceVerificationPath.StartsWith("Error")) == voice);
+            if (filters?.From is DateTime from) query = query.Where(u => u.CreatedAt >= from);
+            if (filters?.To is DateTime to) query = query.Where(u => u.CreatedAt < to);
+
+            var direction = filters?.SortDir ?? SortDirection.Desc;
+            var ordered = filters?.SortBy switch
+            {
+                "name" => query.OrderPage(u => u.FirstName + " " + u.LastName, u => u.Id, direction),
+                "age" => query.OrderPage(u => u.Age, u => u.Id, direction),
+                "status" => query.OrderPage(u => u.Status, u => u.Id, direction),
+                _ => query.OrderPage(u => u.CreatedAt, u => u.Id, direction)
+            };
             var totalCount = await query.CountAsync();
 
-            var rawUsers = await query
-                .OrderByDescending(u => u.CreatedAt)
+            var rawUsers = await ordered
                 .Skip((pageNumber - 1) * pageSize)
                 .Take(pageSize)
                 .Select(u => new
@@ -75,7 +95,7 @@ namespace Cocorra.DAL.Repository.UserRepository
             {
                 Id = u.Id.ToString(),
                 FullName = $"{u.FirstName} {u.LastName}",
-                Email = u.Email ?? "",
+                Email = excludeAdmins ? null : u.Email ?? "",
                 Age = u.Age,
                 MBTI = u.MBTI ?? "N/A",
                 Status = u.Status.ToString(),
@@ -89,16 +109,17 @@ namespace Cocorra.DAL.Repository.UserRepository
 
         public async Task<(int TotalCount, List<PendingVoiceReviewRecord> Items)> GetPendingVoiceReviewsAsync(
             int pageNumber,
-            int pageSize)
+            int pageSize, AccountFilters? filters = null, bool allowEmail = false)
         {
             var protectedRoleIds = await GetRoleIdsAsync(AppRoles.ProtectedFromModerators);
 
+            // Legacy callers without queue options expect only actionable submissions.
+            var includeReRecord = filters?.Status == UserStatus.ReRecord || filters?.IncludeReRecord == true;
             var query = _dbContext.Users
                 .AsNoTracking()
-                .Where(u => u.Status == UserStatus.Pending
-                    && u.VoiceVerificationPath != null
-                    && u.VoiceVerificationPath.Trim() != ""
-                    && !u.VoiceVerificationPath.StartsWith("Error"));
+                .Where(u => (includeReRecord && u.Status == UserStatus.ReRecord)
+                    || (u.Status == UserStatus.Pending && u.VoiceVerificationPath != null
+                        && u.VoiceVerificationPath.Trim() != "" && !u.VoiceVerificationPath.StartsWith("Error")));
 
             if (protectedRoleIds.Count > 0)
             {
@@ -106,17 +127,23 @@ namespace Cocorra.DAL.Repository.UserRepository
                     .Any(ur => ur.UserId == u.Id && protectedRoleIds.Contains(ur.RoleId)));
             }
 
+            if (filters?.Status is { } status) query = query.Where(u => u.Status == status);
+            if (filters?.From is DateTime from) query = query.Where(u => u.CreatedAt >= from);
+            if (filters?.To is DateTime to) query = query.Where(u => u.CreatedAt < to);
+            if (filters?.Search?.Trim() is { Length: > 0 } term)
+                query = query.Where(u => (u.FirstName + " " + u.LastName).Contains(term)
+                    || (allowEmail && u.Email != null && u.Email.Contains(term)));
             var totalCount = await query.CountAsync();
 
             var rows = await query
-                .OrderBy(u => u.CreatedAt)
-                .ThenBy(u => u.Id)
+                .OrderPage(u => u.CreatedAt, u => u.Id, filters?.SortDir ?? SortDirection.Asc)
                 .Skip((pageNumber - 1) * pageSize)
                 .Take(pageSize)
                 .Select(u => new
                 {
                     u.Id,
                     u.CreatedAt,
+                    u.Status,
                     u.VoiceVerificationPath
                 })
                 .ToListAsync();
@@ -125,7 +152,7 @@ namespace Cocorra.DAL.Repository.UserRepository
                 .Select(r => new PendingVoiceReviewRecord(
                     r.Id,
                     DateTime.SpecifyKind(r.CreatedAt, DateTimeKind.Utc),
-                    r.VoiceVerificationPath!))
+                    r.VoiceVerificationPath, r.Status))
                 .ToList();
 
             return (totalCount, items);

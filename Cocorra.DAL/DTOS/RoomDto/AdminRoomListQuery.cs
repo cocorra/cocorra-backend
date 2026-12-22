@@ -16,6 +16,7 @@ namespace Cocorra.DAL.DTOS.RoomDto
         int PageNumber,
         int PageSize)
     {
+        public RoomCompletion? CompletionStatus { get; init; }
         /// <summary>Null lists every room; true only private ones, false only public ones.</summary>
         public bool? IsPrivate { get; init; }
     }

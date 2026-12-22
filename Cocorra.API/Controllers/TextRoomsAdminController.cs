@@ -1,3 +1,4 @@
+using Cocorra.DAL.DTOS;
 using System;
 using System.Collections.Generic;
 using System.Net;
@@ -29,13 +30,13 @@ namespace Cocorra.API.Controllers
         }
 
         [HttpGet(Router.TextRoomAdminRouting.Overview)]
-        public async Task<IActionResult> GetOverview()
+        public async Task<IActionResult> GetOverview([FromQuery] TextRoomFilters? filters = null)
         {
             var actor = User.ToStaffActor();
             if (actor is null)
                 return Unauthorized();
 
-            var response = await _adminService.GetOverviewAsync(actor);
+            var response = await _adminService.GetOverviewAsync(actor, filters);
             return StatusCode((int)response.StatusCode, response);
         }
 
@@ -112,9 +113,9 @@ namespace Cocorra.API.Controllers
         }
 
         [HttpGet(Router.TextRoomAdminRouting.Schedules)]
-        public async Task<IActionResult> GetSchedules()
+        public async Task<IActionResult> GetSchedules([FromQuery] TextRoomFilters? filters = null)
         {
-            var response = await _adminService.GetSchedulesAsync();
+            var response = await _adminService.GetSchedulesAsync(filters);
             return StatusCode((int)response.StatusCode, response);
         }
 

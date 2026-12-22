@@ -409,13 +409,27 @@ namespace Cocorra.API.Controllers
         /// validation method, plus a trust level.
         /// </summary>
         [HttpGet(Router.AnalyticsRouting.MetricsRegistry)]
-        public IActionResult GetMetricsRegistry()
+        public IActionResult GetMetricsRegistry(
+            [FromQuery] string? trustLevel = null, [FromQuery] string? search = null,
+            [FromQuery] string sortBy = "key", [FromQuery] string sortDir = "Asc")
         {
+            var contracts = _metricRegistry.GetAllContracts();
+            var matches = contracts.AsEnumerable();
+            if (!string.IsNullOrWhiteSpace(trustLevel))
+                matches = matches.Where(c => c.TrustLevel.ToString().Equals(trustLevel, StringComparison.OrdinalIgnoreCase));
+            if (search?.Trim() is { Length: > 0 } term)
+                matches = matches.Where(c => new[] { c.MetricKey, c.Name, c.BusinessPurpose, c.Formula }
+                    .Any(field => field.Contains(term, StringComparison.OrdinalIgnoreCase)));
+
+            var ordered = matches.OrderBy(c => sortBy == "name" ? c.Name : c.MetricKey, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(c => c.MetricKey, StringComparer.Ordinal);
+            var rows = string.Equals(sortDir, "Desc", StringComparison.OrdinalIgnoreCase) ? ordered.Reverse() : ordered;
             return Ok(new
             {
                 succeeded = true,
                 statusCode = 200,
-                data = _metricRegistry.GetAllContracts().Select(c => new
+                meta = new { counts = contracts.GroupBy(c => c.TrustLevel.ToString()).ToDictionary(g => g.Key, g => g.Count()) },
+                data = rows.Select(c => new
                 {
                     metricKey = c.MetricKey,
                     name = c.Name,

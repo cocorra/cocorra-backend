@@ -1,3 +1,4 @@
+using Cocorra.DAL.DTOS;
 using System;
 using System.Security.Claims;
 using System.Threading.Tasks;
@@ -59,7 +60,7 @@ namespace Cocorra.API.Controllers
             [FromQuery] int pageNumber = 1,
             [FromQuery] int pageSize = 20,
             [FromQuery] ModerationSeverity? severity = null,
-            [FromQuery] string? sort = null)
+            [FromQuery] string? sort = null, [FromQuery] ReportFilters? filters = null)
         {
             pageNumber = Math.Max(1, pageNumber);
             pageSize = Math.Clamp(pageSize, 1, 100);
@@ -67,7 +68,7 @@ namespace Cocorra.API.Controllers
             var callerIsAdmin = User.IsInRole(AppRoles.Admin);
             var prioritySort = string.Equals(sort, "priority", StringComparison.OrdinalIgnoreCase);
             var result = await _supportService.GetFilteredReportsAsync(
-                new ReportListQuery(category, status, severity, prioritySort, pageNumber, pageSize), callerIsAdmin);
+                new ReportListQuery(category, status, severity, prioritySort, pageNumber, pageSize) { Filters = filters }, callerIsAdmin);
             return StatusCode((int)result.StatusCode, result);
         }
 
@@ -99,13 +100,13 @@ namespace Cocorra.API.Controllers
             [FromQuery] SupportTicketType? type,
             [FromQuery] SupportTicketStatus? status,
             [FromQuery] int pageNumber = 1,
-            [FromQuery] int pageSize = 10)
+            [FromQuery] int pageSize = 10, [FromQuery] ListFilters? filters = null)
         {
             pageNumber = Math.Max(1, pageNumber);
             pageSize = Math.Clamp(pageSize, 1, 50);
 
             var callerIsAdmin = User.IsInRole(AppRoles.Admin);
-            var result = await _supportService.GetAdminTicketsAsync(type, status, pageNumber, pageSize, callerIsAdmin);
+            var result = await _supportService.GetAdminTicketsAsync(type, status, pageNumber, pageSize, callerIsAdmin, filters);
             return StatusCode((int)result.StatusCode, result);
         }
 

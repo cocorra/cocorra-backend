@@ -8,6 +8,7 @@ namespace Cocorra.DAL.DTOS.ReportDto
         public Guid Id { get; set; }
         public Guid ReporterId { get; set; }
         public string ReporterName { get; set; } = string.Empty;
+        public bool? IsPrivateChat { get; set; }
         public Guid? ReportedUserId { get; set; }
         public string? ReportedUserName { get; set; }
         public Guid? ReportedRoomId { get; set; }

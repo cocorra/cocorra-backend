@@ -1,3 +1,4 @@
+using Cocorra.DAL.DTOS;
 using Cocorra.DAL.Data;
 using Cocorra.DAL.DTOS.LogsDto;
 using Cocorra.DAL.Models;
@@ -36,6 +37,9 @@ namespace Cocorra.DAL.Repository.AuditLogRepository
         {
             var logs = _context.AuditLogs.AsNoTracking().AsQueryable();
 
+            if (!string.IsNullOrWhiteSpace(query.Category))
+                logs = logs.Where(a => a.Category == query.Category);
+
             if (!string.IsNullOrEmpty(query.Action))
                 logs = logs.Where(a => a.Action == query.Action);
 
@@ -48,7 +52,8 @@ namespace Cocorra.DAL.Repository.AuditLogRepository
             var search = query.Search;
             if (!string.IsNullOrEmpty(search))
                 logs = logs.Where(a =>
-                    (a.ActorEmail != null && a.ActorEmail.Contains(search))
+                    (a.Reason != null && a.Reason.Contains(search))
+                    || (a.ActorEmail != null && a.ActorEmail.Contains(search))
                     || (a.TargetDisplay != null && a.TargetDisplay.Contains(search)));
 
             if (query.From.HasValue)
@@ -60,8 +65,7 @@ namespace Cocorra.DAL.Repository.AuditLogRepository
             var totalCount = await logs.CountAsync();
 
             var items = await logs
-                .OrderByDescending(a => a.OccurredAtUtc)
-                .ThenByDescending(a => a.Id)
+                .OrderPage(a => a.OccurredAtUtc, a => a.Id, query.SortDir)
                 .Skip((query.PageNumber - 1) * query.PageSize)
                 .Take(query.PageSize)
                 .ToListAsync();
@@ -81,6 +85,10 @@ namespace Cocorra.DAL.Repository.AuditLogRepository
             if (!string.IsNullOrEmpty(filter.ActionType))
                 logs = logs.Where(a => a.Action == filter.ActionType);
 
+            if (filter.Search?.Trim() is { Length: > 0 } term)
+                logs = logs.Where(a => (a.Reason != null && a.Reason.Contains(term))
+                    || (a.TargetDisplay != null && a.TargetDisplay.Contains(term)));
+
             if (filter.TargetUserId.HasValue)
                 logs = logs.Where(a => a.TargetUserId == filter.TargetUserId.Value);
 
@@ -93,8 +101,7 @@ namespace Cocorra.DAL.Repository.AuditLogRepository
             var totalCount = await logs.CountAsync();
 
             var items = await logs
-                .OrderByDescending(a => a.OccurredAtUtc)
-                .ThenByDescending(a => a.Id)
+                .OrderPage(a => a.OccurredAtUtc, a => a.Id, filter.SortDir)
                 .Skip((filter.PageNumber - 1) * filter.PageSize)
                 .Take(filter.PageSize)
                 .ToListAsync();

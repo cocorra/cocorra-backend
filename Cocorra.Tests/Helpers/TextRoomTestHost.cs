@@ -25,7 +25,7 @@ using Moq;
 namespace Cocorra.Tests.Helpers
 {
     /// <summary>
-    /// Real text-room and content-moderation services over SQLite and real Identity, resolved
+    /// Real text-room and content-moderation services over SQLite or migrated SQL Server and real Identity, resolved
     /// through their DI extension methods so tests never depend on constructor shapes. Transport
     /// (broadcaster), audit, chat and clock are replaced by recording fakes.
     /// A file database with one connection per DbContext, not a shared in-memory connection:
@@ -43,7 +43,7 @@ namespace Cocorra.Tests.Helpers
         public RecordingAuditLogService Audit { get; } = new();
         public Mock<IChatService> Chat { get; } = new();
 
-        public TextRoomTestHost(Action<IServiceCollection>? configure = null)
+        public TextRoomTestHost(Action<IServiceCollection>? configure = null, string? sqlServer = null)
         {
             var connectionString = new SqliteConnectionStringBuilder
             {
@@ -55,7 +55,10 @@ namespace Cocorra.Tests.Helpers
             var services = new ServiceCollection();
             services.AddLogging();
             services.AddMemoryCache();
-            services.AddDbContext<AppDbContext>(o => o.UseSqlite(connectionString));
+            if (sqlServer == null)
+                services.AddDbContext<AppDbContext>(o => o.UseSqlite(connectionString));
+            else
+                services.AddDbContext<AppDbContext>(o => o.UseSqlServer(sqlServer));
             services.AddIdentityCore<ApplicationUser>()
                 .AddRoles<IdentityRole<Guid>>()
                 .AddEntityFrameworkStores<AppDbContext>();
@@ -76,8 +79,11 @@ namespace Cocorra.Tests.Helpers
 
             using var scope = _services.CreateScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            db.Database.EnsureCreated();
-            db.Database.ExecuteSqlRaw("PRAGMA journal_mode=WAL;");
+            if (db.Database.IsSqlite())
+            {
+                db.Database.EnsureCreated();
+                db.Database.ExecuteSqlRaw("PRAGMA journal_mode=WAL;");
+            }
             var roles = scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole<Guid>>>();
             foreach (var role in AppRoles.All)
                 roles.CreateAsync(new IdentityRole<Guid>(role)).GetAwaiter().GetResult();

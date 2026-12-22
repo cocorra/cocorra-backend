@@ -95,6 +95,8 @@ namespace Cocorra.BLL.Services.AuditLogs
                 Action = string.IsNullOrEmpty(query.Action) ? null : query.Action,
                 ActorUserId = query.ActorUserId,
                 TargetUserId = query.TargetUserId,
+                Category = query.Category,
+                SortDir = query.SortDir,
                 Search = LogText.NormalizeSearch(query.Search),
                 From = from,
                 To = to,

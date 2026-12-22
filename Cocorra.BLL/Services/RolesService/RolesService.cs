@@ -184,40 +184,25 @@ namespace Cocorra.BLL.Services.RolesService
             return Success("User roles updated successfully");
         }
 
-        public async Task<Response<List<UserDto>>> GetUsersInRoleAsync(string roleName)
+        public async Task<Response<List<UserDto>>> GetUsersInRoleAsync(string roleName, Cocorra.DAL.DTOS.AccountFilters? filters = null)
         {
             if (!await _roleManager.RoleExistsAsync(roleName))
                 return BadRequest<List<UserDto>>("Role not found");
 
-            var users = await _userManager.GetUsersInRoleAsync(roleName);
-            var userIds = users.Select(u => u.Id).ToList();
-
-            var rolesByUser = userIds.Count == 0
-                ? new Dictionary<Guid, List<string>>()
-                : (await _context.UserRoles
-                    .AsNoTracking()
-                    .Where(ur => userIds.Contains(ur.UserId))
-                    .Join(_context.Roles.AsNoTracking(), ur => ur.RoleId, r => r.Id, (ur, r) => new { ur.UserId, RoleName = r.Name })
-                    .ToListAsync())
-                    .Where(x => !string.IsNullOrEmpty(x.RoleName))
-                    .GroupBy(x => x.UserId)
-                    .ToDictionary(g => g.Key, g => g.Select(x => x.RoleName!).ToList());
-
-            var usersDto = users.Select(u => new UserDto
+            filters ??= new();
+            filters.Role = roleName;
+            var size = filters.PageSize.HasValue ? Math.Clamp(filters.PageSize.Value, 1, 100) : int.MaxValue;
+            var page = Math.Clamp(filters.PageNumber, 1, int.MaxValue / size);
+            var repository = new Cocorra.DAL.Repository.UserRepository.UserRepository(_context);
+            var (totalCount, rows) = await repository.GetPaginatedUsersWithRolesAsync(
+                filters.Search, page, size, filters: filters);
+            var users = rows.ToList();
+            foreach (var user in users)
             {
-                Id = u.Id.ToString(),
-                FullName = $"{u.FirstName} {u.LastName}",
-                Email = u.Email ?? "",
-                Age = u.Age,
-                MBTI = u.MBTI ?? "N/A",
-                Status = u.Status.ToString(),
-                CreatedAt = u.CreatedAt,
-                VoicePath = null,
-                HasVoice = _fileUrls.HasFile(u.VoiceVerificationPath),
-                Roles = rolesByUser.TryGetValue(u.Id, out var userRoles) ? userRoles : new List<string>()
-            }).ToList();
-
-            return Success(usersDto);
+                user.HasVoice = _fileUrls.HasFile(user.VoicePath);
+                user.VoicePath = null;
+            }
+            return Success(users, new { totalCount });
         }
 
         public async Task<Response<UserDto>> CreateUserWithRoleAsync(CreateUserDto model, Guid actorUserId)

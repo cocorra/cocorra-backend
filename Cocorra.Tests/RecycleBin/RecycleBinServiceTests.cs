@@ -18,6 +18,34 @@ public class RecycleBinServiceTests : IDisposable
 {
     private readonly TextRoomTestHost _host = new();
 
+    [Theory]
+    [InlineData(SortDirection.Asc, "firstterm")]
+    [InlineData(SortDirection.Desc, "secondterm")]
+    public async Task DeletedByAndDateBoundsAreAppliedBeforePaging(SortDirection direction, string expected) =>
+        await AssertDeletedByAndDateBoundsAreAppliedBeforePaging(_host, direction, expected);
+
+    internal static async Task AssertDeletedByAndDateBoundsAreAppliedBeforePaging(TextRoomTestHost host,
+        SortDirection direction, string expected)
+    {
+        var admin = TextRoomTestHost.AdminActor(await host.CreateUserAsync(AppRoles.Admin));
+        var other = TextRoomTestHost.AdminActor(await host.CreateUserAsync(AppRoles.Admin));
+        var start = host.Clock.UtcNow;
+        await RecycleBinTestData.BinDictionaryEntryAsync(host, admin, term: "firstterm");
+        host.Clock.Set(TextRoomTestHost.DefaultNow.AddHours(1));
+        await RecycleBinTestData.BinDictionaryEntryAsync(host, other, term: "hidden");
+        await RecycleBinTestData.BinDictionaryEntryAsync(host, admin, term: "secondterm");
+        host.Clock.Set(TextRoomTestHost.DefaultNow.AddHours(2));
+        await RecycleBinTestData.BinDictionaryEntryAsync(host, admin, term: "excluded");
+        var result = await host.With<IRecycleBinService, Response<IEnumerable<RecycleBinItemDto>>>(s =>
+            s.GetPagedAsync(new RecycleBinQueryDto
+            {
+                Type = AuditEntityTypes.WordDictionaryEntry, DeletedById = admin.UserId,
+                From = start, To = start.AddHours(2), SortDir = direction, PageSize = 1
+            }, admin));
+        Assert.Equal(2, Assert.IsType<PagedResponse<RecycleBinItemDto>>(result).TotalCount);
+        Assert.Equal(expected, Assert.Single(result.Data!).Title);
+    }
+
     public void Dispose() => _host.Dispose();
 
     private async Task<(string Id, string Title)> SeedBinnedItemAsync(string entityType, StaffActor admin)

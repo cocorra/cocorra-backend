@@ -1,3 +1,4 @@
+using Cocorra.DAL.DTOS;
 using System;
 using System.Linq;
 using System.Security.Claims;
@@ -37,7 +38,7 @@ namespace Cocorra.API.Controllers
         public async Task<IActionResult> GetAllUsers(
             [FromQuery] string? search,
             [FromQuery] int page = 1,
-            [FromQuery] int pageSize = 10)
+            [FromQuery] int pageSize = 10, [FromQuery] AccountFilters? filters = null)
         {
             page = Math.Max(1, page);
             pageSize = Math.Clamp(pageSize, 1, 100);
@@ -46,7 +47,7 @@ namespace Cocorra.API.Controllers
                 search,
                 page,
                 pageSize,
-                callerIsAdmin: User.IsInRole(AppRoles.Admin));
+                callerIsAdmin: User.IsInRole(AppRoles.Admin), filters: filters);
             return Ok(result);
         }
 

@@ -1,3 +1,4 @@
+using Cocorra.DAL.DTOS;
 using System;
 using System.Security.Claims;
 using System.Threading.Tasks;
@@ -31,12 +32,13 @@ namespace Cocorra.API.Controllers
         [HttpGet(Router.AdminRouting.VoiceReviewsPending)]
         public async Task<IActionResult> GetPending(
             [FromQuery] int pageNumber = 1,
-            [FromQuery] int pageSize = 20)
+            [FromQuery] int pageSize = 20, [FromQuery] AccountFilters? filters = null)
         {
             pageNumber = Math.Max(1, pageNumber);
             pageSize = Math.Clamp(pageSize, 1, MaxPageSize);
 
-            var result = await _voiceReviewService.GetPendingAsync(pageNumber, pageSize);
+            var result = await _voiceReviewService.GetPendingAsync(pageNumber, pageSize, filters,
+                filters != null && User.IsInRole(Cocorra.DAL.Models.AppRoles.Admin));
             return StatusCode((int)result.StatusCode, result);
         }
 

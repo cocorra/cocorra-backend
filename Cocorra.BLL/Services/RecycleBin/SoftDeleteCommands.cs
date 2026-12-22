@@ -3,6 +3,9 @@ using System.Linq;
 using System.Linq.Expressions;
 using System.Threading.Tasks;
 using Cocorra.DAL.Models;
+using Cocorra.DAL.DTOS;
+using Cocorra.DAL.DTOS.RecycleBinDto;
+using Cocorra.DAL.Enums;
 using Microsoft.EntityFrameworkCore;
 
 namespace Cocorra.BLL.Services.RecycleBin
@@ -21,12 +24,19 @@ namespace Cocorra.BLL.Services.RecycleBin
         public static Task<int> PurgeAsync<T>(IQueryable<T> rows) where T : class, ISoftDeletable =>
             rows.Where(x => x.IsDeleted).ExecuteDeleteAsync();
 
-        /// <summary>The Recycle Bin order: newest deletion first, ties broken by id.</summary>
-        public static IQueryable<T> NewestDeletedPage<T, TKey>(
-            this IQueryable<T> rows, Expression<Func<T, TKey>> idSelector, int pageNumber, int pageSize)
-            where T : class, ISoftDeletable =>
-            rows.OrderByDescending(x => x.DeletedAt)
-                .ThenByDescending(idSelector)
+        public static IQueryable<T> FilterDeletions<T>(this IQueryable<T> rows, RecycleBinQueryDto? filters)
+            where T : class, ISoftDeletable
+        {
+            if (filters?.DeletedById is Guid actor) rows = rows.Where(x => x.DeletedById == actor);
+            if (filters?.From is DateTime from) rows = rows.Where(x => x.DeletedAt >= from);
+            if (filters?.To is DateTime to) rows = rows.Where(x => x.DeletedAt < to);
+            return rows;
+        }
+
+        public static IQueryable<T> DeletedPage<T, TKey>(
+            this IQueryable<T> rows, Expression<Func<T, TKey>> idSelector, int pageNumber, int pageSize,
+            RecycleBinQueryDto? filters) where T : class, ISoftDeletable =>
+            rows.OrderPage(x => x.DeletedAt, idSelector, filters?.SortDir ?? SortDirection.Desc)
                 .Skip((pageNumber - 1) * pageSize)
                 .Take(pageSize);
     }

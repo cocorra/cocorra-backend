@@ -173,7 +173,11 @@ namespace Cocorra.DAL.Repository.RoomRepository
 
         public async Task<(int TotalCount, List<AdminRoomRow> Items)> GetAdminRoomsPageAsync(AdminRoomListQuery query)
         {
-            var filtered = ApplyAdminFilters(_dbContext.Rooms.AsNoTracking(), query);
+            var filtered = Broadcast.Measure(ApplyAdminFilters(_dbContext.Rooms.AsNoTracking(), query), DateTime.UtcNow);
+            if (query.CompletionStatus is RoomCompletion state)
+                filtered = state == RoomCompletion.IncompleteUnder75
+                    ? filtered.Where(x => x.State == RoomCompletion.Dropped || x.State == RoomCompletion.Partial)
+                    : filtered.Where(x => x.State == state);
             var totalCount = await filtered.CountAsync();
 
             if (totalCount == 0 || (long)(query.PageNumber - 1) * query.PageSize >= totalCount)
@@ -190,7 +194,10 @@ namespace Cocorra.DAL.Repository.RoomRepository
             var items = rows.Select(row =>
             {
                 row.Room.Host = row.Host;
-                return new AdminRoomRow(row.Room, row.ListenersCount);
+                return new AdminRoomRow(row.Room, row.ListenersCount)
+                {
+                    State = row.State, Seconds = row.Seconds, Percent = row.Percent
+                };
             }).ToList();
 
             return (totalCount, items);
@@ -291,23 +298,24 @@ namespace Cocorra.DAL.Repository.RoomRepository
                 || matchingCategories.Contains(r.Category));
         }
 
-        private IQueryable<ProjectedRoomRow> ProjectAdminRooms(IQueryable<Room> rooms) =>
+        private IQueryable<ProjectedRoomRow> ProjectAdminRooms(IQueryable<Broadcast> rooms) =>
             // Ended rooms count lifetime participants, Live rooms count active listeners, and
             // Scheduled rooms count reminders; projecting once shares the SQL expression with OrderBy.
-            rooms.Select(r => new ProjectedRoomRow
+            rooms.Select(b => new ProjectedRoomRow
             {
-                Room = r,
-                Host = r.Host,
+                Room = b.Room,
+                State = b.State, Seconds = b.Seconds, Percent = b.Percent,
+                Host = b.Room.Host,
                 HostSortName = _dbContext.Users
-                    .Where(u => u.Id == r.HostId)
+                    .Where(u => u.Id == b.Room.HostId)
                     .Select(HostDisplayNameLower)
                     .FirstOrDefault() ?? "",
-                ListenersCount = r.Status == RoomStatus.Ended
-                    ? _dbContext.RoomParticipants.Count(p => p.RoomId == r.Id)
-                    : r.Status == RoomStatus.Live
-                        ? _dbContext.RoomParticipants.Count(p => p.RoomId == r.Id && p.Status == ParticipantStatus.Active)
-                        : r.Status == RoomStatus.Scheduled
-                            ? _dbContext.RoomReminders.Count(rr => rr.RoomId == r.Id)
+                ListenersCount = b.Room.Status == RoomStatus.Ended
+                    ? _dbContext.RoomParticipants.Count(p => p.RoomId == b.Room.Id)
+                    : b.Room.Status == RoomStatus.Live
+                        ? _dbContext.RoomParticipants.Count(p => p.RoomId == b.Room.Id && p.Status == ParticipantStatus.Active)
+                        : b.Room.Status == RoomStatus.Scheduled
+                            ? _dbContext.RoomReminders.Count(rr => rr.RoomId == b.Room.Id)
                             : 0
             });
 
@@ -321,7 +329,9 @@ namespace Cocorra.DAL.Repository.RoomRepository
                     ? projected.OrderBy(x => x.Room.StartDate).ThenBy(x => x.Room.Id)
                     : projected.OrderByDescending(x => x.Room.StartDate).ThenByDescending(x => x.Room.Id),
                 AdminRoomSortField.Listeners => OrderByKey(projected, x => x.ListenersCount, sortDir),
-                AdminRoomSortField.Duration => OrderByKey(projected, x => x.Room.DurationHours, sortDir),
+                AdminRoomSortField.Duration => OrderByKey(projected, x => x.Room.InitialBookedDurationMinutes ?? x.Room.DurationHours * 60, sortDir),
+                AdminRoomSortField.ActualDuration => OrderByKey(projected, x => x.Seconds, sortDir),
+                AdminRoomSortField.CompletionPercent => OrderByKey(projected, x => x.Percent, sortDir),
                 AdminRoomSortField.Title => OrderByKey(projected, x => x.Room.RoomTitle.ToLower(), sortDir),
                 AdminRoomSortField.Category => OrderByKey(projected, CategoryRankExpression, sortDir),
                 AdminRoomSortField.Host => OrderByKey(projected, x => x.HostSortName, sortDir),
@@ -379,6 +389,9 @@ namespace Cocorra.DAL.Repository.RoomRepository
             public ApplicationUser? Host { get; init; }
             public string HostSortName { get; init; } = "";
             public int ListenersCount { get; init; }
+            public RoomCompletion State { get; init; }
+            public double? Seconds { get; init; }
+            public double? Percent { get; init; }
         }
 
         public async Task<List<Room>> GetRoomsWithExpiredHostGraceAsync(DateTime disconnectedBefore)

@@ -8,7 +8,12 @@ using System.Threading.Tasks;
 
 namespace Cocorra.DAL.Repository.RoomRepository
 {
-    public sealed record AdminRoomRow(Room Room, int ListenersCount);
+    public sealed record AdminRoomRow(Room Room, int ListenersCount)
+    {
+        public RoomCompletion State { get; init; }
+        public double? Seconds { get; init; }
+        public double? Percent { get; init; }
+    }
 
     public sealed record RoomTemplateRow(
         Guid RoomId,

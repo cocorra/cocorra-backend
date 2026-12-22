@@ -1,3 +1,4 @@
+using Cocorra.DAL.DTOS;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -185,6 +186,9 @@ namespace Cocorra.BLL.Services.SupportService
 
         public async Task<Response<string>> SubmitReportAsync(Guid reporterId, SubmitReportDto dto)
         {
+            if (dto.IsPrivateChat == true && (dto.ReportedUserId == null || dto.ReportedRoomId != null))
+                return BadRequest<string>("Private chat reports require a user target without a room.");
+
             if (dto.ReportedUserId == null && dto.ReportedRoomId == null)
                 return BadRequest<string>("You must specify a user or a room to report.");
 
@@ -199,6 +203,7 @@ namespace Cocorra.BLL.Services.SupportService
             var report = new Report
             {
                 ReporterId = reporterId,
+                IsPrivateChat = dto.IsPrivateChat,
                 ReportedUserId = dto.ReportedUserId,
                 ReportedRoomId = dto.ReportedRoomId,
                 Category = dto.Category,
@@ -347,6 +352,7 @@ namespace Cocorra.BLL.Services.SupportService
             Severity = report.Severity,
             SeverityName = report.Severity?.ToString(),
             Source = report.Source.ToString(),
+            IsPrivateChat = report.IsPrivateChat,
             ReportedTextRoomId = report.ReportedTextRoomId,
             ReportedTextRoomTitle = report.ReportedTextRoom?.Title,
             ReportedTextRoomMessageId = report.ReportedTextRoomMessageId,
@@ -456,10 +462,10 @@ namespace Cocorra.BLL.Services.SupportService
         }
 
         public async Task<PagedResponse<SupportTicketDetailsDto>> GetAdminTicketsAsync(
-            SupportTicketType? type, SupportTicketStatus? status, int pageNumber, int pageSize, bool callerIsAdmin)
+            SupportTicketType? type, SupportTicketStatus? status, int pageNumber, int pageSize, bool callerIsAdmin, ListFilters? filters = null)
         {
             var (totalCount, tickets) = await _supportRepo.GetPagedTicketsAsync(
-                type, status, pageNumber, pageSize, excludeAdmins: !callerIsAdmin);
+                type, status, pageNumber, pageSize, excludeAdmins: !callerIsAdmin, filters: filters);
 
             var items = tickets.Select(t => MapToTicketDetailsDto(t, callerIsAdmin)).ToList();
 
