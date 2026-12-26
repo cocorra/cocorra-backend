@@ -542,6 +542,7 @@ public class RoomService : ResponseHandler, IRoomService
         var liveKitToken = _liveKitService.GenerateToken(roomId, currentUserId, currentName, currentCanPublish);
 
         var isCallerOnStage = room.HostId == currentUserId || currentParticipant.IsOnStage;
+        var callerIsStaff = await IsRoomStaffAsync(room, currentUserId, currentParticipant.User);
 
         var roomState = new RoomStateDto
         {
@@ -557,15 +558,22 @@ public class RoomService : ResponseHandler, IRoomService
             IsPrivate = room.IsPrivate,
             RequireHostApproval = room.RequireHostApproval,
             IsOnStage = isCallerOnStage,
-            Participants = activeParticipants.Select(p => new ParticipantStateDto
+            Participants = activeParticipants.Select(p =>
             {
-                UserId = p.UserId,
-                Name = ResolveFullName(p.UserId == room.HostId ? (p.User ?? hostUser) : p.User, fallback: p.UserId == room.HostId ? "Host" : "User"),
-                ProfilePicture = BuildFullUrl((p.UserId == room.HostId ? (p.User ?? hostUser) : p.User)?.ProfilePicturePath),
-                IsOnStage = p.UserId == room.HostId || p.IsOnStage,
-                IsMuted = p.UserId == room.HostId ? false : p.IsMuted,
-                IsHandRaised = p.UserId == room.HostId ? false : p.IsHandRaised,
-                JoinedAt = p.JoinedAt
+                var user = p.UserId == room.HostId ? (p.User ?? hostUser) : p.User;
+                // Staff get a subtype that carries mbti; everyone else gets the base shape,
+                // so the key never reaches an ordinary user's client at all.
+                ParticipantStateDto dto = callerIsStaff
+                    ? new StaffParticipantStateDto { Mbti = NormalizeMbti(user?.MBTI) }
+                    : new ParticipantStateDto();
+                dto.UserId = p.UserId;
+                dto.Name = ResolveFullName(user, fallback: p.UserId == room.HostId ? "Host" : "User");
+                dto.ProfilePicture = BuildFullUrl(user?.ProfilePicturePath);
+                dto.IsOnStage = p.UserId == room.HostId || p.IsOnStage;
+                dto.IsMuted = p.UserId == room.HostId ? false : p.IsMuted;
+                dto.IsHandRaised = p.UserId == room.HostId ? false : p.IsHandRaised;
+                dto.JoinedAt = p.JoinedAt;
+                return dto;
             }).ToList(),
             LiveKitToken = liveKitToken,
             LiveKitServerUrl = _liveKitSettings.ServerUrl,
@@ -573,6 +581,66 @@ public class RoomService : ResponseHandler, IRoomService
         };
 
         return Success(roomState);
+    }
+
+    public async Task<Response<ParticipantMbtiDto>> GetParticipantMbtiAsync(Guid roomId, Guid targetUserId, Guid currentUserId)
+    {
+        var room = await _roomRepo.GetByIdAsync(roomId);
+        if (room == null) return NotFound<ParticipantMbtiDto>("Room not found.");
+        if (room.Status != RoomStatus.Live) return BadRequest<ParticipantMbtiDto>("This room is not live.");
+
+        var caller = await _roomRepo.GetParticipantAsync(roomId, currentUserId);
+        if (caller == null || caller.Status != ParticipantStatus.Active)
+            return BadRequest<ParticipantMbtiDto>("You are not an active member of this room.");
+
+        if (!await IsRoomStaffAsync(room, currentUserId, caller.User))
+            return Forbidden<ParticipantMbtiDto>("Only room staff can view a participant's MBTI.");
+
+        // Scoped to people actually in this room, so the endpoint cannot be used to look up
+        // any user's MBTI by id. The host counts even before their participant row exists.
+        var target = await _roomRepo.GetParticipantAsync(roomId, targetUserId);
+        var targetUser = target is { Status: ParticipantStatus.Active } ? target.User : null;
+        if (targetUser == null && targetUserId == room.HostId)
+            targetUser = target?.User ?? room.Host ?? await _userManager.FindByIdAsync(room.HostId.ToString());
+        if (targetUser == null)
+            return NotFound<ParticipantMbtiDto>("This user is not an active member of this room.");
+
+        return Success(new ParticipantMbtiDto
+        {
+            UserId = targetUserId,
+            Mbti = NormalizeMbti(targetUser.MBTI)
+        });
+    }
+
+    private static readonly string[] MbtiStaffRoles = { AppRoles.Admin, AppRoles.Coach, AppRoles.Moderator };
+
+    /// <summary>
+    /// The room's own host, or anyone holding a staff role. Roles are read from the database
+    /// rather than the JWT so a role removed mid-session stops granting access immediately.
+    /// </summary>
+    private async Task<bool> IsRoomStaffAsync(Room room, Guid userId, ApplicationUser? user)
+    {
+        if (room.HostId == userId) return true;
+
+        user ??= await _userManager.FindByIdAsync(userId.ToString());
+        if (user == null) return false;
+
+        var roles = await _userManager.GetRolesAsync(user);
+        return roles != null && roles.Any(r => MbtiStaffRoles.Contains(r, StringComparer.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// MBTI is stored as free text (SubmitMbtiDto only checks it is present), so anything that
+    /// is not a valid four-letter type — empty, "N/A", garbage — goes out as null. A trailing
+    /// identity suffix such as "INTJ-A" is reduced to the four letters.
+    /// </summary>
+    internal static string? NormalizeMbti(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var value = raw.Trim().ToUpperInvariant();
+        return System.Text.RegularExpressions.Regex.IsMatch(value, "^[EI][SN][TF][JP](-[AT])?$")
+            ? value[..4]
+            : null;
     }
 
     public async Task<Response<IEnumerable<RoomSummaryDto>>> GetRoomsFeedAsync(Guid currentUserId, RoomCategory? categoryId = null, int pageNumber = 1, int pageSize = 20)

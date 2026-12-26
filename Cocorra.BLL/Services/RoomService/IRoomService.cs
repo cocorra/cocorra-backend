@@ -18,6 +18,12 @@ public interface IRoomService
     Task<Response<JoinRoomResultDto>> JoinRoomAsync(Guid roomId, Guid userId, string? inviteToken);
     Task<Response<bool>> ApproveUserAsync(Guid roomId, Guid targetUserId, Guid hostId);
     Task<Response<RoomStateDto>> GetRoomStateAsync(Guid roomId, Guid currentUserId);
+
+    /// <summary>
+    /// One active participant's MBTI, for the room's host or an Admin, Coach or Moderator who
+    /// is active in the room. Forbidden for anyone else.
+    /// </summary>
+    Task<Response<ParticipantMbtiDto>> GetParticipantMbtiAsync(Guid roomId, Guid targetUserId, Guid currentUserId);
     Task<Response<IEnumerable<RoomSummaryDto>>> GetRoomsFeedAsync(Guid currentUserId, RoomCategory? categoryId = null, int pageNumber = 1, int pageSize = 20);
     Task<Response<string>> ToggleReminderAsync(Guid roomId, Guid userId);
     Task<Response<string>> StartScheduledRoomAsync(Guid roomId, Guid hostId);
