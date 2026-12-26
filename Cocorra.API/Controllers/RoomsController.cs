@@ -105,6 +105,19 @@ namespace Cocorra.API.Controllers
             return Ok(result);
         }
 
+        // Role is checked in the service (host of this room, or Admin/Coach/Moderator), not by
+        // [Authorize(Roles)], because a room's host is a per-room fact the token cannot express.
+        [HttpGet(Router.RoomRouting.ParticipantMbti)]
+        public async Task<IActionResult> GetParticipantMbti([FromRoute] Guid roomId, [FromRoute] Guid userId)
+        {
+            var currentUserIdString = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+            if (!Guid.TryParse(currentUserIdString, out Guid currentUserId))
+                return Unauthorized();
+
+            var result = await _roomService.GetParticipantMbtiAsync(roomId, userId, currentUserId);
+            return StatusCode((int)result.StatusCode, result);
+        }
+
         [HttpGet(Router.RoomRouting.Feed)]
         public async Task<IActionResult> GetRoomsFeed([FromQuery] RoomCategory? categoryId = null, [FromQuery] int pageNumber = 1, [FromQuery] int pageSize = 20)
         {

@@ -70,6 +70,7 @@ namespace Cocorra.DAL.AppMetaData
             public const string Join = Prefix + "/{roomId:guid}/Join";                      // POST
             public const string Approve = Prefix + "/{roomId:guid}/Approve/{userId:guid}";  // POST
             public const string State = Prefix + "/{roomId:guid}/State";                    // GET
+            public const string ParticipantMbti = Prefix + "/{roomId:guid}/Participants/{userId:guid}/Mbti"; // GET (room staff only)
             public const string Feed = Prefix + "/Feed";                                    // GET
             public const string ToggleReminder = Prefix + "/{roomId:guid}/toggle-reminder"; // POST
             public const string Start = Prefix + "/{roomId:guid}/Start";                    // POST
