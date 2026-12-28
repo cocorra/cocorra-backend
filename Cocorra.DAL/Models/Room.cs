@@ -78,6 +78,8 @@ public class Room : BaseEntity
     [Required]
     public RoomCategory Category { get; set; }
 
+    public int? CategoryId { get; set; }
+
     /// <summary>
     /// When the host's connection dropped while the room was Live, or null if the host is
     /// connected. A dropped socket no longer ends the room: the session is held open until

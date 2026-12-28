@@ -60,5 +60,12 @@ namespace Cocorra.BLL.Base
         public const string InviteOwn = "INVITE_OWN";
         public const string InviteLimitReached = "INVITE_LIMIT_REACHED";
         public const string InviteNotAvailable = "INVITE_NOT_AVAILABLE";
+
+        // Room category error codes
+        public const string CategoryNotFound = "CATEGORY_NOT_FOUND";
+        public const string CategoryNameExists = "CATEGORY_NAME_EXISTS";
+        public const string CategoryBuiltIn = "CATEGORY_BUILT_IN";
+        public const string CategoryInUse = "CATEGORY_IN_USE";
+        public const string CategoryNotAvailable = "CATEGORY_NOT_AVAILABLE";
     }
 }

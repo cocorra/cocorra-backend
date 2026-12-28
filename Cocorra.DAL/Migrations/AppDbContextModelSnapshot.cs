@@ -911,6 +911,9 @@ namespace Cocorra.DAL.Migrations
                     b.Property<int>("Category")
                         .HasColumnType("int");
 
+                    b.Property<int?>("CategoryId")
+                        .HasColumnType("int");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2");
 
@@ -981,6 +984,9 @@ namespace Cocorra.DAL.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("CategoryId")
+                        .HasDatabaseName("IX_Rooms_CategoryId");
+
                     b.HasIndex("InviteToken")
                         .IsUnique()
                         .HasDatabaseName("IX_Rooms_InviteToken")
@@ -992,6 +998,94 @@ namespace Cocorra.DAL.Migrations
                     b.HasIndex("HostId", "Status");
 
                     b.ToTable("Rooms");
+                });
+
+            modelBuilder.Entity("Cocorra.DAL.Models.RoomCategoryDefinition", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("NameAr")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("NameEn")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("NormalizedNameAr")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("NormalizedNameEn")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<int>("SortOrder")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("NormalizedNameAr")
+                        .IsUnique()
+                        .HasDatabaseName("UX_RoomCategories_NormalizedNameAr");
+
+                    b.HasIndex("NormalizedNameEn")
+                        .IsUnique()
+                        .HasDatabaseName("UX_RoomCategories_NormalizedNameEn");
+
+                    b.ToTable("RoomCategories", (string)null);
+
+                    b.HasData(
+                        new
+                        {
+                            Id = 1,
+                            CreatedAt = new DateTime(2026, 1, 1, 0, 0, 0, 0, DateTimeKind.Utc),
+                            IsActive = true,
+                            NameAr = "العلاقات",
+                            NameEn = "Relationships",
+                            NormalizedNameAr = "العلاقات",
+                            NormalizedNameEn = "relationships",
+                            SortOrder = 1
+                        },
+                        new
+                        {
+                            Id = 2,
+                            CreatedAt = new DateTime(2026, 1, 1, 0, 0, 0, 0, DateTimeKind.Utc),
+                            IsActive = true,
+                            NameAr = "الصحة النفسية",
+                            NameEn = "Mental Health",
+                            NormalizedNameAr = "الصحه النفسيه",
+                            NormalizedNameEn = "mental health",
+                            SortOrder = 2
+                        },
+                        new
+                        {
+                            Id = 3,
+                            CreatedAt = new DateTime(2026, 1, 1, 0, 0, 0, 0, DateTimeKind.Utc),
+                            IsActive = true,
+                            NameAr = "أخرى",
+                            NameEn = "Others",
+                            NormalizedNameAr = "اخري",
+                            NormalizedNameEn = "others",
+                            SortOrder = 3
+                        });
                 });
 
             modelBuilder.Entity("Cocorra.DAL.Models.RoomFeedback", b =>
@@ -2116,6 +2210,11 @@ namespace Cocorra.DAL.Migrations
 
             modelBuilder.Entity("Cocorra.DAL.Models.Room", b =>
                 {
+                    b.HasOne("Cocorra.DAL.Models.RoomCategoryDefinition", null)
+                        .WithMany()
+                        .HasForeignKey("CategoryId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("Cocorra.DAL.Models.ApplicationUser", "Host")
                         .WithMany("OwnedRooms")
                         .HasForeignKey("HostId")
