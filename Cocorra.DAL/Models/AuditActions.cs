@@ -47,6 +47,10 @@ namespace Cocorra.DAL.Models
         // FromState/ToState carry "On" or "Off".
         public const string RoomHostApprovalChanged = "Room.HostApprovalChanged";
 
+        public const string RoomCategoryCreated = "RoomCategory.Created";
+        public const string RoomCategoryUpdated = "RoomCategory.Updated";
+        public const string RoomCategoryDeleted = "RoomCategory.Deleted";
+
         public const string TextRoomCreated = "TextRoom.Created";
         public const string TextRoomUpdated = "TextRoom.Updated";
         public const string TextRoomClosed = "TextRoom.Closed";
@@ -99,6 +103,9 @@ namespace Cocorra.DAL.Models
             RoomShareLinkRegenerated,
             RoomJoinRequestRejected,
             RoomHostApprovalChanged,
+            RoomCategoryCreated,
+            RoomCategoryUpdated,
+            RoomCategoryDeleted,
             TextRoomCreated,
             TextRoomUpdated,
             TextRoomClosed,
@@ -142,6 +149,7 @@ namespace Cocorra.DAL.Models
         public const string Report = "Report";
         public const string SupportChat = "SupportChat";
         public const string Room = "Room";
+        public const string RoomCategory = "RoomCategory";
         public const string Role = "Role";
         public const string TextRoom = "TextRoom";
         public const string TextRoomSchedule = "TextRoomSchedule";

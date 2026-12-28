@@ -58,7 +58,7 @@ namespace Cocorra.BLL.Services.OTPService
 
             // Issued and sent in the background, not awaited: doing that work only for real
             // accounts would let the response time reveal which emails are registered.
-            if (!_emailQueue.TryEnqueueOtpEmail(user.Id, OtpPurposes.EmailConfirmation, user.Email!, user.FirstName, fullImagePath))
+            if (!_emailQueue.TryEnqueueOtpEmail(user.Id, OtpPurposes.EmailConfirmation, user.Email!, user.FirstName, fullImagePath, user.PreferredLanguage))
             {
                 _logger?.LogError("Email queue full; verification email for user {UserId} was not sent", user.Id);
             }
@@ -69,12 +69,12 @@ namespace Cocorra.BLL.Services.OTPService
         public async Task<Response<string>> VerifyOtpAsync(string email, string otpCode)
         {
             if (string.IsNullOrWhiteSpace(email) || string.IsNullOrWhiteSpace(otpCode))
-                return BadRequest<string>(InvalidOtpMessage);
+                return BadRequest<string>(InvalidOtpMessage).WithErrorCode(ErrorCodes.InvalidOtp);
 
             // Reserve the attempt atomically BEFORE verifying, so concurrent bursts cannot
             // all pass the check before any failure is recorded.
             if (!_attemptLimiter.TryRegisterAttempt(email, OtpPurposes.EmailConfirmation))
-                return TooManyRequests<string>(TooManyAttemptsMessage);
+                return TooManyRequests<string>(TooManyAttemptsMessage).WithErrorCode(ErrorCodes.TooManyOtpAttempts);
 
             var user = await _userManager.FindByEmailAsync(email);
 
@@ -83,7 +83,7 @@ namespace Cocorra.BLL.Services.OTPService
             // cases cost the same database round trip.
             var isValidOtp = await _otpCodes.TryConsumeAsync(user?.Id ?? Guid.Empty, OtpPurposes.EmailConfirmation, otpCode);
             if (user == null || !isValidOtp)
-                return BadRequest<string>(InvalidOtpMessage);
+                return BadRequest<string>(InvalidOtpMessage).WithErrorCode(ErrorCodes.InvalidOtp);
 
             _attemptLimiter.Reset(email, OtpPurposes.EmailConfirmation);
 

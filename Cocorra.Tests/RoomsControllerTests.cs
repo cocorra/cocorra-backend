@@ -229,7 +229,7 @@ public class RoomsControllerTests
             Data = feedItems
         };
 
-        _roomServiceMock.Setup(s => s.GetRoomsFeedAsync(userId, null, 1, 20)).ReturnsAsync(serviceResponse);
+        _roomServiceMock.Setup(s => s.GetRoomsFeedAsync(userId, null, 1, 20, null)).ReturnsAsync(serviceResponse);
 
         var controller = CreateController(userId);
         var result = await controller.GetRoomsFeed(null, 1, 20);

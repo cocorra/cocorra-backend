@@ -3,9 +3,9 @@ namespace Cocorra.DAL.DTOS.AnalyticsDto
     /// <summary>
     /// AN-021 / M-301: report rate per room category, normalised by exposure.
     ///
-    /// Absolute counts alone would just rank categories by popularity. Two of Cocorra's three
-    /// categories are Relationships and MentalHealth, which carry duty-of-care obligations a
-    /// general social product does not, so the rate matters more here than almost anywhere.
+    /// Absolute counts alone would just rank categories by popularity. Built-in categories such as
+    /// Relationships and Mental Health carry duty-of-care obligations a general social product does
+    /// not, so the rate matters more here than almost anywhere.
     /// </summary>
     public class ReportRateByCategoryDto
     {

@@ -72,6 +72,7 @@ namespace Cocorra.DAL.AppMetaData
             public const string State = Prefix + "/{roomId:guid}/State";                    // GET
             public const string ParticipantMbti = Prefix + "/{roomId:guid}/Participants/{userId:guid}/Mbti"; // GET (room staff only)
             public const string Feed = Prefix + "/Feed";                                    // GET
+            public const string Categories = Prefix + "/Categories";                        // GET
             public const string ToggleReminder = Prefix + "/{roomId:guid}/toggle-reminder"; // POST
             public const string Start = Prefix + "/{roomId:guid}/Start";                    // POST
             public const string End = Prefix + "/{roomId:guid}/End";                        // POST
@@ -214,6 +215,14 @@ namespace Cocorra.DAL.AppMetaData
             public const string Active = Prefix + "/{id:guid}/Active";                 // PUT {isActive}
             public const string Bulk = Prefix + "/Bulk";                               // POST
             public const string Test = Prefix + "/Test";                               // POST {text}
+        }
+
+        public static class RoomCategoryAdminRouting
+        {
+            public const string Prefix = Rule + "Admin/RoomCategories";
+            public const string List = Prefix;                                         // GET
+            public const string Create = Prefix;                                       // POST
+            public const string ById = Prefix + "/{id:int}";                           // PUT, DELETE
         }
 
         public static class RecycleBinRouting

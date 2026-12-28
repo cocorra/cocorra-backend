@@ -17,28 +17,26 @@ namespace Cocorra.BLL.Services.NotificationService
     /// </summary>
     internal static class MessagePreview
     {
-        internal const string Generic = "Sent you a message.";
-
         private static readonly string[] TextKeys = { "text", "message", "body", "content", "caption" };
 
-        internal static string ForNotificationBody(string? content)
+        internal static string ForNotificationBody(string? content, string? language)
         {
             if (string.IsNullOrWhiteSpace(content))
-                return Generic;
+                return NotificationTexts.GenericMessagePreview(language);
 
             var trimmed = content.Trim();
 
             // Cheap shape check first: parsing every plain-text message would be wasteful,
             // and JsonDocument accepts bare scalars ("42", "true") that are not envelopes.
             if (trimmed[0] != '{')
-                return trimmed;
+                return PlainTextPreview(trimmed, language);
 
             try
             {
                 using var document = JsonDocument.Parse(trimmed);
 
                 if (document.RootElement.ValueKind != JsonValueKind.Object)
-                    return Generic;
+                    return NotificationTexts.GenericMessagePreview(language);
 
                 foreach (var key in TextKeys)
                 {
@@ -51,13 +49,20 @@ namespace Cocorra.BLL.Services.NotificationService
                     }
                 }
 
-                return Generic;
+                return NotificationTexts.GenericMessagePreview(language);
             }
             catch (JsonException)
             {
-                // Starts with '{' but is not valid JSON — ordinary text, show it as typed.
-                return trimmed;
+                // Starts with '{' but is not valid JSON — ordinary text.
+                return PlainTextPreview(trimmed, language);
             }
         }
+
+        // The push service replaces bracketed text with an English sentence, because it does not
+        // know the recipient's language, so such text gets the localized sentence here instead.
+        private static string PlainTextPreview(string trimmed, string? language) =>
+            PushNotificationService.LooksLikeSerializedPayload(trimmed)
+                ? NotificationTexts.GenericMessagePreview(language)
+                : trimmed;
     }
 }

@@ -208,6 +208,7 @@ public class PushPayloadFormattingTests
         var supportService = new SupportService(
             supportRepoMock.Object,
             new Mock<IUploadImage>().Object,
+            new Mock<IUploadVoice>().Object,
             userManagerMock.Object,
             new Mock<INotificationRepository>().Object,
             new Mock<IRealTimeNotifier>().Object,

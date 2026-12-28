@@ -371,7 +371,7 @@ namespace Cocorra.BLL.Services.NotificationService
                 : trimmed;
         }
 
-        private static bool LooksLikeSerializedPayload(string trimmedBody)
+        internal static bool LooksLikeSerializedPayload(string trimmedBody)
         {
             return trimmedBody.Length > 1
                    && ((trimmedBody[0] == '{' && trimmedBody[^1] == '}')

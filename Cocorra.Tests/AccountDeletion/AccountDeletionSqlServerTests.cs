@@ -12,6 +12,7 @@ using Cocorra.BLL.Services.OTPService;
 using Cocorra.BLL.Services.RealTimeNotifier;
 using Cocorra.BLL.Services.RoomService;
 using Cocorra.BLL.Services.Upload;
+using Cocorra.DAL.AppMetaData;
 using Cocorra.DAL.Data;
 using Cocorra.DAL.Enums;
 using Cocorra.DAL.Models;
@@ -90,7 +91,7 @@ public sealed class AccountDeletionSqlServerTests : IClassFixture<AccountDeletio
         Assert.NotNull(await TokenSessionValidator.GetRejectionReasonAsync(h.NewUserManager(), principalBefore));
 
         h.EmailService.Verify(e => e.SendEmailAsync(
-            victim.Email!, AccountDeletionService.AccountDeletedEmailSubject, It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
+            victim.Email!, EmailSubjects.AccountDeleted(SupportedLanguages.Default), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
         h.Terminator.Verify(t => t.TerminateAsync(victim.Id, AccountDeletionService.SessionTerminationReason), Times.Once);
 
         var reRegistered = new ApplicationUser { UserName = victim.Email, Email = victim.Email, FirstName = "New", LastName = "Person" };
@@ -117,7 +118,7 @@ public sealed class AccountDeletionSqlServerTests : IClassFixture<AccountDeletio
         Assert.Equal(HttpStatusCode.BadRequest, login.StatusCode);
         Assert.Null(login.Data);
         h.EmailService.Verify(e => e.SendEmailAsync(
-            victim.Email!, AccountDeletionService.AccountDeletedEmailSubject, It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
+            victim.Email!, EmailSubjects.AccountDeleted(SupportedLanguages.Default), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [LocalDbFact]

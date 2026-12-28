@@ -14,7 +14,10 @@ namespace Cocorra.BLL.Services.Upload
         /// </summary>
         Task<string> SaveVoice (IFormFile voiceFile);
 
-        /// <summary>Accepts a bare object key or a legacy full URL.</summary>
-        void DeleteVoice(string? voicePath);
+        /// <summary>
+        /// Deletes a voice recording by bare object key or legacy full URL. Never throws; logs
+        /// structured errors when deletion fails or an absolute URL cannot be mapped to a key.
+        /// </summary>
+        Task DeleteVoiceAsync(string? voicePath, Guid? userId, string reason);
     }
 }

@@ -83,17 +83,17 @@ namespace Cocorra.BLL.Services.Email
         }
 
         /// <inheritdoc />
-        public async Task SendOtpEmailAsync(string to, string userName, string email, string otpCode, string logoUrl, CancellationToken cancellationToken = default)
+        public async Task SendOtpEmailAsync(string to, string userName, string email, string otpCode, string logoUrl, string language, CancellationToken cancellationToken = default)
         {
-            var html = EmailTemplates.Otp(userName, email, otpCode, logoUrl);
-            await SendEmailAsync(to, "كوكورا — كود تأكيد البريد الإلكتروني", html, cancellationToken);
+            var html = EmailTemplates.Otp(userName, email, otpCode, logoUrl, language);
+            await SendEmailAsync(to, EmailSubjects.Otp(language), html, cancellationToken);
         }
 
         /// <inheritdoc />
-        public async Task SendPasswordResetEmailAsync(string to, string userName, string email, string otpCode, string logoUrl, CancellationToken cancellationToken = default)
+        public async Task SendPasswordResetEmailAsync(string to, string userName, string email, string otpCode, string logoUrl, string language, CancellationToken cancellationToken = default)
         {
-            var html = EmailTemplates.PasswordReset(userName, email, otpCode, logoUrl);
-            await SendEmailAsync(to, "كوكورا — كود إعادة تعيين كلمة المرور", html, cancellationToken);
+            var html = EmailTemplates.PasswordReset(userName, email, otpCode, logoUrl, language);
+            await SendEmailAsync(to, EmailSubjects.PasswordReset(language), html, cancellationToken);
         }
 
         // ── Private helpers ──────────────────────────────────────────────────

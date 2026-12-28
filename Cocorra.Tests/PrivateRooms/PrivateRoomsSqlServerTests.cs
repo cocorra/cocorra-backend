@@ -18,6 +18,7 @@ using Cocorra.DAL.DTOS.RoomDto;
 using Cocorra.DAL.Enums;
 using Cocorra.DAL.Models;
 using Cocorra.DAL.Repository.AuditLogRepository;
+using Cocorra.DAL.Repository.RoomCategoryRepository;
 using Cocorra.DAL.Repository.RoomRepository;
 using Cocorra.Tests.Helpers;
 using MediatR;
@@ -668,6 +669,7 @@ public sealed class PrivateRoomsSqlServerTests : IClassFixture<PrivateRoomsSqlSe
 
             var service = new RoomShareLinkService(
                 repo,
+                new RoomCategoryRepository(db),
                 userManager,
                 auditLog,
                 Options.Create(InviteSettings),
@@ -737,7 +739,8 @@ public sealed class PrivateRoomsSqlServerTests : IClassFixture<PrivateRoomsSqlSe
                 Mock.Of<IEventTracker>(),
                 NullLogger<RoomService>.Instance,
                 auditLog,
-                Options.Create(InviteSettings));
+                Options.Create(InviteSettings),
+                new RoomCategoryRepository(db));
         }
 
         public Task InitializeAsync() => Task.CompletedTask;

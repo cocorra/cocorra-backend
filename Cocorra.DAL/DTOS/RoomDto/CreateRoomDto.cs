@@ -36,6 +36,7 @@ public class CreateRoomDto
     public int DefaultSpeakerDurationMinutes { get; set; } = 5;
     public RoomSelectionMode SelectionMode { get; set; } = RoomSelectionMode.Manual_CoachDecision;
 
-    [Required]
-    public RoomCategory Category { get; set; }
+    public RoomCategory? Category { get; set; }
+
+    public int? CategoryId { get; set; }
 }

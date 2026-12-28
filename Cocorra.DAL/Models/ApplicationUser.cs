@@ -1,3 +1,4 @@
+using Cocorra.DAL.AppMetaData;
 using Microsoft.AspNetCore.Identity;
 using System.ComponentModel.DataAnnotations;
 
@@ -26,5 +27,8 @@ namespace Cocorra.DAL.Models
         
         public string? RefreshToken { get; set; }
         public DateTime RefreshTokenExpiryTime { get; set; }
+        [Required]
+        [MaxLength(SupportedLanguages.MaxLength)]
+        public string PreferredLanguage { get; set; } = SupportedLanguages.Default;
     }
 }

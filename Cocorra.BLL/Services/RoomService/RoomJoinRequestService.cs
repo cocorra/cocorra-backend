@@ -53,7 +53,7 @@ public class RoomJoinRequestService : PrivateRoomServiceBase, IRoomJoinRequestSe
             .FirstOrDefaultAsync();
 
         if (isPrivate == null)
-            return NotFound<JoinRoomResultDto>("Room not found.");
+            return NotFound<JoinRoomResultDto>("Room not found.").WithErrorCode(ErrorCodes.RoomNotFound);
         if (isPrivate == false)
             return BadRequest<JoinRoomResultDto>("This room is public. Join it directly.");
 
@@ -94,7 +94,7 @@ public class RoomJoinRequestService : PrivateRoomServiceBase, IRoomJoinRequestSe
             : await TryDeclineAsync(room!, targetUserId, callerId);
 
         if (!decided)
-            return Conflict<JoinRequestStatusDto>("This join request was already handled or withdrawn.");
+            return Conflict<JoinRequestStatusDto>("This join request was already handled or withdrawn.").WithErrorCode(ErrorCodes.JoinRequestNotFound);
 
         return Success(new JoinRequestStatusDto
         {
@@ -126,7 +126,7 @@ public class RoomJoinRequestService : PrivateRoomServiceBase, IRoomJoinRequestSe
     {
         var room = await FindRoomAsync(roomId);
         if (room == null)
-            return NotFound<JoinRequestStatusDto>("Room not found.");
+            return NotFound<JoinRequestStatusDto>("Room not found.").WithErrorCode(ErrorCodes.RoomNotFound);
 
         var participant = await _roomRepo.GetTableNoTracking()
             .SelectMany(r => r.Participants)
@@ -151,7 +151,7 @@ public class RoomJoinRequestService : PrivateRoomServiceBase, IRoomJoinRequestSe
         if (refusal != null) return refusal;
 
         if (room!.Status is RoomStatus.Ended or RoomStatus.Cancelled)
-            return BadRequest<AdmittedJoinRequestsDto>("This room is no longer available.");
+            return BadRequest<AdmittedJoinRequestsDto>("This room is no longer available.").WithErrorCode(ErrorCodes.RoomEnded);
 
         IReadOnlyList<Guid> admitted = Array.Empty<Guid>();
         if (room.RequireHostApproval != requireHostApproval)
@@ -190,7 +190,7 @@ public class RoomJoinRequestService : PrivateRoomServiceBase, IRoomJoinRequestSe
         _roomRepo.GetTableNoTracking().FirstOrDefaultAsync(r => r.Id == roomId);
 
     private Response<T>? RefuseUnlessLive<T>(Room room) =>
-        room.Status == RoomStatus.Live ? null : BadRequest<T>("This room is not live.");
+        room.Status == RoomStatus.Live ? null : BadRequest<T>("This room is not live.").WithErrorCode(ErrorCodes.RoomNotLive);
 
     private async Task<IReadOnlyList<Guid>> AdmitEveryoneWaitingAsync(Room room, Guid callerId)
     {
@@ -217,7 +217,7 @@ public class RoomJoinRequestService : PrivateRoomServiceBase, IRoomJoinRequestSe
             return false;
 
         var admittedUser = await _userManager.FindByIdAsync(userId.ToString());
-        var notification = RoomPresentation.JoinApprovedNotification(room, userId);
+        var notification = RoomPresentation.JoinApprovedNotification(room, userId, admittedUser?.PreferredLanguage);
         await _roomRepo.AddNotificationsAsync(new List<Notification> { notification });
         await _roomRepo.SaveChangesAsync();
 

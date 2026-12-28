@@ -10,6 +10,7 @@ using Cocorra.BLL.Services.EventTracking;
 using Cocorra.BLL.Services.RealTimeNotifier;
 using Cocorra.BLL.Services.RoomService;
 using Cocorra.BLL.Services.Upload;
+using Cocorra.DAL.AppMetaData;
 using Cocorra.DAL.Data;
 using Cocorra.DAL.Enums;
 using Cocorra.DAL.Models;
@@ -36,7 +37,6 @@ namespace Cocorra.BLL.Services.AccountDeletion
         public const string ConcurrentChangeMessage = "Your account changed while it was being deleted. Please try again.";
         public const string SuccessMessage = "Account deleted successfully.";
         public const string SessionTerminationReason = "AccountDeleted";
-        public const string AccountDeletedEmailSubject = "كوكورا — تم حذف حسابك نهائياً (Account deleted)";
 
         private readonly UserManager<ApplicationUser> _userManager;
         private readonly AppDbContext _context;
@@ -94,11 +94,11 @@ namespace Cocorra.BLL.Services.AccountDeletion
             if (user == null || user.Status == UserStatus.Deleted)
             {
                 DummyPasswordCheck.Run(_userManager.PasswordHasher, password);
-                return BadRequest<string>(InvalidCredentialsMessage);
+                return BadRequest<string>(InvalidCredentialsMessage).WithErrorCode(ErrorCodes.InvalidCredentials);
             }
 
             if (!await _userManager.CheckPasswordAsync(user, password))
-                return BadRequest<string>(InvalidCredentialsMessage);
+                return BadRequest<string>(InvalidCredentialsMessage).WithErrorCode(ErrorCodes.InvalidCredentials);
 
             return await DeleteAsync(user, DeletionChannel.Credentials);
         }
@@ -111,12 +111,11 @@ namespace Cocorra.BLL.Services.AccountDeletion
 
             // Erasing a banned account would free its email for a clean re-registration.
             if (await IsSanctionedAsync(user))
-                return Forbidden<string>(LockedAccountMessage);
+                return Forbidden<string>(LockedAccountMessage).WithErrorCode(ErrorCodes.AccountLocked);
 
             var userId = user.Id;
             var previousStatus = user.Status;
-            var originalEmail = user.Email;
-            var originalFirstName = user.FirstName;
+            var recipient = new DeletionRecipient(userId, user.Email, user.FirstName, user.PreferredLanguage);
             var voicePath = user.VoiceVerificationPath;
             var profilePicturePath = user.ProfilePicturePath;
             var deletedAtUtc = _time.GetUtcNow().UtcDateTime;
@@ -128,10 +127,10 @@ namespace Cocorra.BLL.Services.AccountDeletion
                 return scrubbed;
 
             await _sessionTerminator.TerminateAsync(userId, SessionTerminationReason);
-            DeleteStoredAssets(userId, voicePath, profilePicturePath);
+            await DeleteStoredAssetsAsync(userId, voicePath, profilePicturePath);
             await RecordAuditAsync(userId, roles, previousStatus, channel);
             _eventTracker.Track(EventTypes.AccountDeleted, userId, new { channel = channel.ToString() });
-            EnqueueConfirmationEmail(userId, originalEmail, originalFirstName, deletedAtUtc);
+            EnqueueConfirmationEmail(recipient, deletedAtUtc);
 
             return Success(SuccessMessage);
         }
@@ -315,16 +314,17 @@ namespace Cocorra.BLL.Services.AccountDeletion
                     .SetProperty(u => u.VoiceVerificationPath, (string?)null)
                     .SetProperty(u => u.FcmToken, (string?)null)
                     .SetProperty(u => u.RefreshToken, (string?)null)
-                    .SetProperty(u => u.RefreshTokenExpiryTime, deletedAtUtc));
+                    .SetProperty(u => u.RefreshTokenExpiryTime, deletedAtUtc)
+                    .SetProperty(u => u.PreferredLanguage, SupportedLanguages.Default));
         }
 
         /// <summary>
         /// The voice sample is biometric data under PDPL. Best-effort: the account is already
         /// gone, so a storage failure must not report the deletion as failed.
         /// </summary>
-        private void DeleteStoredAssets(Guid userId, string? voicePath, string? profilePicturePath)
+        private async Task DeleteStoredAssetsAsync(Guid userId, string? voicePath, string? profilePicturePath)
         {
-            try { _uploadVoice.DeleteVoice(voicePath); }
+            try { await _uploadVoice.DeleteVoiceAsync(voicePath, userId, "AccountDeletion"); }
             catch (Exception ex) { _logger.LogWarning(ex, "Deleting the voice recording of deleted user {UserId} failed.", userId); }
 
             try { _uploadImage.DeleteImage(profilePicturePath); }
@@ -347,22 +347,25 @@ namespace Cocorra.BLL.Services.AccountDeletion
                 ActorRole = string.Join(",", roles)
             });
 
-        private void EnqueueConfirmationEmail(Guid userId, string? email, string firstName, DateTime deletedAtUtc)
+        private void EnqueueConfirmationEmail(DeletionRecipient recipient, DateTime deletedAtUtc)
         {
-            if (string.IsNullOrWhiteSpace(email))
+            if (string.IsNullOrWhiteSpace(recipient.Email))
                 return;
 
             var logoUrl = EmailTemplates.ResolveLogoUrl(_configuration["EmailSettings:LogoUrl"]);
-            var html = EmailTemplates.AccountDeleted(firstName, email, deletedAtUtc, logoUrl);
+            var subject = EmailSubjects.AccountDeleted(recipient.PreferredLanguage);
+            var html = EmailTemplates.AccountDeleted(recipient.FirstName, recipient.Email, deletedAtUtc, logoUrl, recipient.PreferredLanguage);
 
             var queued = _emailQueue.TryEnqueue(
                 (services, ct) => services.GetRequiredService<IEmailService>()
-                    .SendEmailAsync(email, AccountDeletedEmailSubject, html, ct),
-                $"account deletion confirmation for user {userId}");
+                    .SendEmailAsync(recipient.Email, subject, html, ct),
+                $"account deletion confirmation for user {recipient.UserId}");
 
             if (!queued)
-                _logger.LogError("Email queue full; deletion confirmation for user {UserId} was not sent.", userId);
+                _logger.LogError("Email queue full; deletion confirmation for user {UserId} was not sent.", recipient.UserId);
         }
+
+        private sealed record DeletionRecipient(Guid UserId, string? Email, string FirstName, string PreferredLanguage);
 
         private enum DeletionChannel
         {

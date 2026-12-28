@@ -35,7 +35,8 @@ namespace Cocorra.BLL.Base
             {
                 StatusCode = HttpStatusCode.Unauthorized,
                 Succeeded = false,
-                Message = message
+                Message = message,
+                ErrorCode = ErrorCodes.Unauthorized
             };
         }
 
@@ -46,6 +47,7 @@ namespace Cocorra.BLL.Base
                 StatusCode = HttpStatusCode.Forbidden,
                 Succeeded = false,
                 Message = message,
+                ErrorCode = ErrorCodes.Forbidden,
                 Meta = meta
             };
         }
@@ -57,6 +59,7 @@ namespace Cocorra.BLL.Base
                 StatusCode = HttpStatusCode.BadRequest,
                 Succeeded = false,
                 Message = message,
+                ErrorCode = ErrorCodes.BadRequest,
                 Errors = errors
             };
         }
@@ -67,6 +70,7 @@ namespace Cocorra.BLL.Base
                 StatusCode = HttpStatusCode.BadRequest,
                 Succeeded = false,
                 Message = message,
+                ErrorCode = ErrorCodes.BadRequest,
                 Errors = new List<string>()
             };
         }
@@ -79,6 +83,7 @@ namespace Cocorra.BLL.Base
                 StatusCode = HttpStatusCode.BadRequest,
                 Succeeded = false,
                 Message = message,
+                ErrorCode = ErrorCodes.BadRequest,
                 Errors = new List<string>()
             };
         }
@@ -89,6 +94,7 @@ namespace Cocorra.BLL.Base
                 StatusCode = HttpStatusCode.UnprocessableEntity, // 422
                 Succeeded = false,
                 Message = message,
+                ErrorCode = ErrorCodes.ValidationFailed,
                 Errors = errors
             };
         }
@@ -99,7 +105,8 @@ namespace Cocorra.BLL.Base
             {
                 StatusCode = HttpStatusCode.NotFound,
                 Succeeded = false,
-                Message = message
+                Message = message,
+                ErrorCode = ErrorCodes.NotFound
             };
         }
 
@@ -109,7 +116,8 @@ namespace Cocorra.BLL.Base
             {
                 StatusCode = HttpStatusCode.Conflict,
                 Succeeded = false,
-                Message = message
+                Message = message,
+                ErrorCode = ErrorCodes.Conflict
             };
         }
 
@@ -119,7 +127,8 @@ namespace Cocorra.BLL.Base
             {
                 StatusCode = HttpStatusCode.TooManyRequests, // 429
                 Succeeded = false,
-                Message = message
+                Message = message,
+                ErrorCode = ErrorCodes.TooManyRequests
             };
         }
 
@@ -130,7 +139,8 @@ namespace Cocorra.BLL.Base
                 Data = data,
                 StatusCode = HttpStatusCode.Gone,
                 Succeeded = false,
-                Message = message
+                Message = message,
+                ErrorCode = ErrorCodes.Gone
             };
         }
 

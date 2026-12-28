@@ -34,5 +34,7 @@ namespace Cocorra.BLL.DTOS.Auth
         public IFormFile? VoiceVerification { get; set; }
         [Required]
         public IFormFile? ProfilePicture { get; set; }
+
+        public string? PreferredLanguage { get; set; }
     }
 }

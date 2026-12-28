@@ -16,6 +16,9 @@ public class RoomStateDto
     public int StageCapacity { get; set; }
     public RoomCategory Category { get; set; }
     public string CategoryName { get; set; } = string.Empty;
+    public int CategoryId { get; set; }
+    public string CategoryNameAr { get; set; } = string.Empty;
+    public string CategoryNameEn { get; set; } = string.Empty;
     public bool IsPrivate { get; set; }
     public bool RequireHostApproval { get; set; }
     public List<ParticipantStateDto> Participants { get; set; } = new List<ParticipantStateDto>();

@@ -15,6 +15,7 @@ using Cocorra.BLL.Services.NotificationService;
 using Cocorra.BLL.Services.OTPService;
 using Cocorra.BLL.Services.ProfileService;
 using Cocorra.BLL.Services.RolesService;
+using Cocorra.BLL.Services.RoomCategoryService;
 using Cocorra.BLL.Services.RoomService;
 using Cocorra.BLL.Services.SupportService;
 using Cocorra.BLL.Services.Upload;
@@ -24,6 +25,7 @@ using Cocorra.DAL.Repository.FriendRepository;
 using Cocorra.DAL.Repository.GenericRepository;
 using Cocorra.DAL.Repository.MessageRepository;
 using Cocorra.DAL.Repository.NotificationRepository;
+using Cocorra.DAL.Repository.RoomCategoryRepository;
 using Cocorra.DAL.Repository.RoomRepository;
 using Cocorra.DAL.Repository.SupportRepository;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -43,6 +45,8 @@ using Cocorra.BLL.Services.BlockedDevicesService;
 using Cocorra.BLL.Services.LiveKit;
 using Cocorra.BLL.Services.UploadService;
 using Cocorra.API.Middleware;
+using Cocorra.API.Validation;
+using Microsoft.AspNetCore.Mvc;
 using Cocorra.DAL.Repository.AnalyticsRepository;
 using Cocorra.BLL.Services.EventTracking;
 using Cocorra.BLL.Services.Analytics;
@@ -113,6 +117,12 @@ builder.Services.AddControllers()
             new System.Text.Json.Serialization.JsonStringEnumConverter());
         options.JsonSerializerOptions.Converters.Add(new UtcDateTimeJsonConverter());
     });
+builder.Services.PostConfigure<ApiBehaviorOptions>(options =>
+{
+    var innerFactory = options.InvalidModelStateResponseFactory;
+    options.InvalidModelStateResponseFactory = context =>
+        ModelStateErrorCodeEnricher.Apply(innerFactory, context);
+});
 builder.Services.ConfigureHttpJsonOptions(options =>
     options.SerializerOptions.Converters.Add(new UtcDateTimeJsonConverter()));
 builder.Services.AddEndpointsApiExplorer();
@@ -213,6 +223,8 @@ builder.Services.AddScoped<IBlockedDevicesRepository, BlockedDevicesRepository>(
 builder.Services.AddScoped<IBlockedDevicesService, BlockedDevicesService>();
 builder.Services.AddScoped<IUploadVoice, UploadVoice>();
 builder.Services.AddScoped<IRoomRepository, RoomRepository>();
+builder.Services.AddScoped<IRoomCategoryRepository, RoomCategoryRepository>();
+builder.Services.AddScoped<IRoomCategoryService, RoomCategoryService>();
 builder.Services.AddScoped<IRoomService, RoomService>();
 builder.Services.AddSingleton<Cocorra.API.Hubs.IStaffConnectionRevoker, Cocorra.API.Hubs.StaffConnectionRevoker>();
 builder.Services.AddScoped<IAuthServices, AuthServices>();
@@ -237,6 +249,7 @@ builder.Services.AddScoped<ITextRoomBroadcaster, Cocorra.API.Services.SignalRTex
 builder.Services.AddScoped<IMessageRepository, MessageRepository>();
 builder.Services.AddScoped<IUploadImage, UploadImage>();
 builder.Services.AddScoped<IProfileService, ProfileService>();
+builder.Services.AddScoped<ILanguagePreferenceService, LanguagePreferenceService>();
 builder.Services.AddScoped<Cocorra.DAL.Repository.UserRepository.IUserRepository, Cocorra.DAL.Repository.UserRepository.UserRepository>();
 builder.Services.AddScoped<ISupportRepository, SupportRepository>();
 builder.Services.AddScoped<ISupportService, SupportService>();
@@ -695,6 +708,7 @@ else
                 statusCode = 500,
                 succeeded = false,
                 message = "An unexpected internal server error occurred.",
+                errorCode = ErrorCodes.InternalError,
                 errors = new List<string>(),
                 data = (object?)null
             };

@@ -17,6 +17,18 @@ namespace Cocorra.DAL.Repository.AnalyticsRepository
             _context = context;
         }
 
+        private Task<Dictionary<int, string>> LoadCategoryEnglishNamesAsync() =>
+            _context.RoomCategories
+                .AsNoTracking()
+                .ToDictionaryAsync(c => c.Id, c => c.NameEn);
+
+        private static string ResolveCategoryEnglishName(
+            int effectiveCategoryId,
+            IReadOnlyDictionary<int, string> categoryNames) =>
+            categoryNames.TryGetValue(effectiveCategoryId, out var name)
+                ? name
+                : RoomCategoryRules.GetBuiltInFallback(effectiveCategoryId).NameEn;
+
         // ─────────────────────────────────────────────────────────────────────
         // USER GROWTH
         // ─────────────────────────────────────────────────────────────────────
@@ -36,7 +48,7 @@ namespace Cocorra.DAL.Repository.AnalyticsRepository
                     b.State,
                     b.Room.Id,
                     b.Room.RoomTitle,
-                    b.Room.Category,
+                    b.EffectiveCategoryId,
                     b.Room.Status,
                     b.Room.IsPrivate,
                     b.Room.DurationHours,
@@ -49,12 +61,14 @@ namespace Cocorra.DAL.Repository.AnalyticsRepository
                 return new RoomAnalyticsDto { From = from, To = to };
             }
 
+            var categoryNames = await LoadCategoryEnglishNamesAsync();
+
             // ── Category breakdown ─────────────────────────────────────────
             var categoryGroups = rooms
-                .GroupBy(r => r.Category.ToString())
+                .GroupBy(r => r.EffectiveCategoryId)
                 .Select(g => new RoomCategoryStatDto
                 {
-                    Category = g.Key,
+                    Category = ResolveCategoryEnglishName(g.Key, categoryNames),
                     Count = g.Count(),
                     Percentage = Math.Round((double)g.Count() / rooms.Count * 100, 2)
                 })
@@ -69,7 +83,7 @@ namespace Cocorra.DAL.Repository.AnalyticsRepository
                 {
                     RoomId = r.Id,
                     RoomTitle = r.RoomTitle,
-                    Category = r.Category.ToString(),
+                    Category = ResolveCategoryEnglishName(r.EffectiveCategoryId, categoryNames),
                     ParticipantCount = r.ParticipantCount
                 })
                 .ToList();
@@ -421,15 +435,20 @@ namespace Cocorra.DAL.Repository.AnalyticsRepository
             var roomInfo = await _context.Rooms
                 .AsNoTracking()
                 .Where(r => roomIds.Contains(r.Id))
-                .Select(r => new { r.Id, r.RoomTitle, r.Category })
+                .WithEffectiveCategory()
+                .Select(x => new { x.Room.Id, x.Room.RoomTitle, x.EffectiveCategoryId })
                 .ToDictionaryAsync(r => r.Id);
+
+            var categoryNames = await LoadCategoryEnglishNamesAsync();
 
             return ranked
                 .Select(r => new TopActiveRoomDto
                 {
                     RoomId = r.RoomId,
                     RoomTitle = roomInfo.TryGetValue(r.RoomId, out var info) ? info.RoomTitle : string.Empty,
-                    Category = roomInfo.TryGetValue(r.RoomId, out var info2) ? info2.Category.ToString() : string.Empty,
+                    Category = roomInfo.TryGetValue(r.RoomId, out var info2)
+                        ? ResolveCategoryEnglishName(info2.EffectiveCategoryId, categoryNames)
+                        : string.Empty,
                     JoinEvents = r.JoinEvents,
                     UniqueJoiners = r.UniqueJoiners
                 })

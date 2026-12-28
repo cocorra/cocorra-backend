@@ -145,7 +145,7 @@ public class AuthServicesOtpSecurityTests : IDisposable
         await userMgr.CreateAsync(user, "Password123");
 
         _emailServiceMock.Setup(e => e.SendPasswordResetEmailAsync(
-            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()
         )).ThrowsAsync(new HttpRequestException("Resend API down"));
 
         var result = await service.ForgotPasswordAsync(new ForgotPasswordDto { Email = email });
@@ -175,8 +175,9 @@ public class AuthServicesOtpSecurityTests : IDisposable
             email,
             It.IsAny<string>(),
             It.IsAny<string>(),
+            It.IsAny<string>(),
             It.IsAny<CancellationToken>()
-        )).Callback<string, string, string, string, string, CancellationToken>((to, name, em, code, logo, ct) =>
+        )).Callback<string, string, string, string, string, string, CancellationToken>((to, name, em, code, logo, lang, ct) =>
         {
             capturedOtp = code;
         }).Returns(Task.CompletedTask);
@@ -203,6 +204,7 @@ public class AuthServicesOtpSecurityTests : IDisposable
             email,
             "PurposeUser",
             email,
+            It.IsAny<string>(),
             It.IsAny<string>(),
             It.IsAny<string>(),
             It.IsAny<CancellationToken>()
