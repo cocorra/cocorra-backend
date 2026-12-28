@@ -387,6 +387,12 @@ namespace Cocorra.DAL.Migrations
                     b.Property<bool>("PhoneNumberConfirmed")
                         .HasColumnType("bit");
 
+                    b.Property<string>("PreferredLanguage")
+                        .IsRequired()
+                        .HasMaxLength(5)
+                        .HasColumnType("nvarchar(5)")
+                        .HasDefaultValue("ar");
+
                     b.Property<string>("ProfilePicturePath")
                         .HasColumnType("nvarchar(max)");
 

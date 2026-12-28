@@ -245,6 +245,7 @@ builder.Services.AddScoped<ITextRoomBroadcaster, Cocorra.API.Services.SignalRTex
 builder.Services.AddScoped<IMessageRepository, MessageRepository>();
 builder.Services.AddScoped<IUploadImage, UploadImage>();
 builder.Services.AddScoped<IProfileService, ProfileService>();
+builder.Services.AddScoped<ILanguagePreferenceService, LanguagePreferenceService>();
 builder.Services.AddScoped<Cocorra.DAL.Repository.UserRepository.IUserRepository, Cocorra.DAL.Repository.UserRepository.UserRepository>();
 builder.Services.AddScoped<ISupportRepository, SupportRepository>();
 builder.Services.AddScoped<ISupportService, SupportService>();

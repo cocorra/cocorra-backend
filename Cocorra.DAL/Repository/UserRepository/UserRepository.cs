@@ -181,6 +181,29 @@ namespace Cocorra.DAL.Repository.UserRepository
                 r => new UserIdentitySummary(r.Id, $"{r.FirstName} {r.LastName}".Trim(), r.Email));
         }
 
+        public Task<string?> GetPreferredLanguageAsync(Guid userId) =>
+            LanguageEligibleUserQuery(userId)
+                .AsNoTracking()
+                .Select(u => (string?)u.PreferredLanguage)
+                .SingleOrDefaultAsync();
+
+        // Touches only PreferredLanguage and deliberately leaves ConcurrencyStamp and SecurityStamp
+        // untouched: other endpoints ignore failed UpdateAsync results, so rotating stamps here
+        // could silently drop an email confirmation or refresh token.
+        public async Task<bool> SetPreferredLanguageAsync(Guid userId, string language)
+        {
+            var updated = await LanguageEligibleUserQuery(userId)
+                .ExecuteUpdateAsync(s => s.SetProperty(u => u.PreferredLanguage, language));
+
+            return updated > 0;
+        }
+
+        private IQueryable<ApplicationUser> LanguageEligibleUserQuery(Guid userId) =>
+            _dbContext.Users.Where(u => u.Id == userId
+                && (u.Status == UserStatus.Active
+                    || u.Status == UserStatus.Pending
+                    || u.Status == UserStatus.ReRecord));
+
         private Task<List<Guid>> GetRoleIdsAsync(IEnumerable<string> roleNames)
         {
             var names = roleNames.ToList();

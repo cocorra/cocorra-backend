@@ -1,4 +1,5 @@
 using Cocorra.BLL.Services.Upload;
+using Cocorra.DAL.AppMetaData;
 using Cocorra.DAL.DTOS.ProfileDto;
 using Cocorra.DAL.Enums;
 using Cocorra.DAL.Models;
@@ -27,19 +28,7 @@ namespace Cocorra.BLL.Services.ProfileService
             var user = await _userManager.FindByIdAsync(userId.ToString());
             if (user == null) return NotFound<MyProfileDto>("User not found.");
 
-            var dto = new MyProfileDto
-            {
-                Id = user.Id,
-                FirstName = user.FirstName,
-                LastName = user.LastName,
-                Email = user.Email!,
-                ProfilePicturePath = user.ProfilePicturePath ?? "",
-                Bio = user.Bio,
-                Age = user.Age,
-                MBTI = user.MBTI
-            };
-
-            return Success(dto);
+            return Success(MapToMyProfileDto(user));
         }
 
         public async Task<Response<PublicProfileDto>> GetUserProfileAsync(Guid currentUserId, Guid targetUserId)
@@ -82,20 +71,21 @@ namespace Cocorra.BLL.Services.ProfileService
             if (!result.Succeeded)
                 return BadRequest<MyProfileDto>("Failed to update profile.");
 
-            var dtoToReturn = new MyProfileDto
-            {
-                Id = user.Id,
-                FirstName = user.FirstName,
-                LastName = user.LastName,
-                Email = user.Email!,
-                ProfilePicturePath = user.ProfilePicturePath ?? "",
-                Bio = user.Bio,
-                Age = user.Age,
-                MBTI = user.MBTI
-            };
-
-            return Success(dtoToReturn); 
+            return Success(MapToMyProfileDto(user));
         }
+
+        private static MyProfileDto MapToMyProfileDto(ApplicationUser user) => new()
+        {
+            Id = user.Id,
+            FirstName = user.FirstName,
+            LastName = user.LastName,
+            Email = user.Email!,
+            ProfilePicturePath = user.ProfilePicturePath ?? "",
+            Bio = user.Bio,
+            Age = user.Age,
+            MBTI = user.MBTI,
+            PreferredLanguage = SupportedLanguages.OrDefault(user.PreferredLanguage)
+        };
         public async Task<Response<string>> UploadProfilePictureAsync(Guid userId, IFormFile imageFile)
         {
             var user = await _userManager.FindByIdAsync(userId.ToString());

@@ -1,8 +1,10 @@
+using Cocorra.DAL.AppMetaData;
 using Cocorra.DAL.Models;
 using Cocorra.DAL.Models.Analytics;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace Cocorra.DAL.Data
 {
@@ -351,6 +353,15 @@ namespace Cocorra.DAL.Data
             builder.Entity<ApplicationUser>()
                 .HasIndex(u => u.CreatedAt)
                 .HasDatabaseName("IX_Users_CreatedAt");
+
+            var preferredLanguage = builder.Entity<ApplicationUser>()
+                .Property(u => u.PreferredLanguage)
+                .HasDefaultValue(SupportedLanguages.Default)
+                .ValueGeneratedNever();
+
+            // UserManager.UpdateAsync marks every column modified, so a concurrent profile or token
+            // update would write a stale language back; Ignore ensures only ExecuteUpdate changes it.
+            preferredLanguage.Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Ignore);
 
             // Report insights: filter by report creation date
             builder.Entity<Report>()

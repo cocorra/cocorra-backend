@@ -29,6 +29,10 @@ namespace Cocorra.BLL.Base
         public const string ReRecordNotAllowed = "RERECORD_NOT_ALLOWED";
         public const string DeviceBlocked = "DEVICE_BLOCKED";
 
+        // Profile error codes
+        public const string UnsupportedLanguage = "UNSUPPORTED_LANGUAGE";
+        public const string UserNotFound = "USER_NOT_FOUND";
+
         // File upload error codes
         public const string FileTooLarge = "FILE_TOO_LARGE";
         public const string FileTypeNotSupported = "FILE_TYPE_NOT_SUPPORTED";

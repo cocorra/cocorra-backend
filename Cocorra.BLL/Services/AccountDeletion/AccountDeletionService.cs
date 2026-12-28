@@ -10,6 +10,7 @@ using Cocorra.BLL.Services.EventTracking;
 using Cocorra.BLL.Services.RealTimeNotifier;
 using Cocorra.BLL.Services.RoomService;
 using Cocorra.BLL.Services.Upload;
+using Cocorra.DAL.AppMetaData;
 using Cocorra.DAL.Data;
 using Cocorra.DAL.Enums;
 using Cocorra.DAL.Models;
@@ -315,7 +316,8 @@ namespace Cocorra.BLL.Services.AccountDeletion
                     .SetProperty(u => u.VoiceVerificationPath, (string?)null)
                     .SetProperty(u => u.FcmToken, (string?)null)
                     .SetProperty(u => u.RefreshToken, (string?)null)
-                    .SetProperty(u => u.RefreshTokenExpiryTime, deletedAtUtc));
+                    .SetProperty(u => u.RefreshTokenExpiryTime, deletedAtUtc)
+                    .SetProperty(u => u.PreferredLanguage, SupportedLanguages.Default));
         }
 
         /// <summary>

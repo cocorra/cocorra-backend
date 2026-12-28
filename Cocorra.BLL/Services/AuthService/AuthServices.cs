@@ -24,6 +24,7 @@ using System.Security.Cryptography;
 using Cocorra.BLL.Services.EventTracking;
 using Cocorra.BLL.Services.BlockedDevicesService;
 using Cocorra.BLL.Services.OTPService;
+using Cocorra.BLL.Services.ProfileService;
 using Microsoft.Extensions.Logging;
 
 namespace Cocorra.BLL.Services.AuthServices
@@ -87,6 +88,17 @@ namespace Cocorra.BLL.Services.AuthServices
             if (dto.Age < AgePolicy.MinimumAge || dto.Age > AgePolicy.MaximumAge)
                 return BadRequest<object>(AgePolicy.RangeErrorMessage).WithErrorCode(ErrorCodes.AgeNotAllowed);
 
+            string preferredLanguage;
+            if (string.IsNullOrWhiteSpace(dto.PreferredLanguage))
+            {
+                preferredLanguage = SupportedLanguages.Default;
+            }
+            else if (!SupportedLanguages.TryNormalize(dto.PreferredLanguage, out preferredLanguage))
+            {
+                return BadRequest<object>(LanguagePreferenceService.UnsupportedLanguageMessage)
+                    .WithErrorCode(ErrorCodes.UnsupportedLanguage);
+            }
+
             var strategy = _context.Database.CreateExecutionStrategy();
             return await strategy.ExecuteAsync(async () =>
             {
@@ -122,7 +134,8 @@ namespace Cocorra.BLL.Services.AuthServices
                         VoiceVerificationPath = voicePath,
                         EmailConfirmed = false,
                         CreatedAt = DateTime.UtcNow,
-                        ProfilePicturePath = profilePicturePath
+                        ProfilePicturePath = profilePicturePath,
+                        PreferredLanguage = preferredLanguage
                     };
 
                     var result = await _userManager.CreateAsync(user, dto.Password!);

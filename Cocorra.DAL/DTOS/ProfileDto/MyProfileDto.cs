@@ -1,4 +1,5 @@
 ﻿using System;
+using Cocorra.DAL.AppMetaData;
 
 namespace Cocorra.DAL.DTOS.ProfileDto
 {
@@ -12,6 +13,7 @@ namespace Cocorra.DAL.DTOS.ProfileDto
         public string? Bio { get; set; }
         public int Age { get; set; }
         public string? MBTI { get; set; }
+        public string PreferredLanguage { get; set; } = SupportedLanguages.Default;
         // الـ Voice Verification Path مثلاً مش بنرجعه عشان دي حاجة في الباك إند بس
     }
 }
