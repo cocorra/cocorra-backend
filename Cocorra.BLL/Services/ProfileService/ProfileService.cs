@@ -104,7 +104,7 @@ namespace Cocorra.BLL.Services.ProfileService
             var newImagePath = await _uploadImage.SaveImageAsync(imageFile);
 
             if (newImagePath.StartsWith("Error"))
-                return BadRequest<string>(newImagePath); 
+                return BadRequest<string>(newImagePath).WithErrorCode(UploadErrorCodes.FromUploadResult(newImagePath));
 
             var oldImagePath = user.ProfilePicturePath;
             user.ProfilePicturePath = newImagePath;

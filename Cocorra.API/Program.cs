@@ -43,6 +43,8 @@ using Cocorra.BLL.Services.BlockedDevicesService;
 using Cocorra.BLL.Services.LiveKit;
 using Cocorra.BLL.Services.UploadService;
 using Cocorra.API.Middleware;
+using Cocorra.API.Validation;
+using Microsoft.AspNetCore.Mvc;
 using Cocorra.DAL.Repository.AnalyticsRepository;
 using Cocorra.BLL.Services.EventTracking;
 using Cocorra.BLL.Services.Analytics;
@@ -113,6 +115,12 @@ builder.Services.AddControllers()
             new System.Text.Json.Serialization.JsonStringEnumConverter());
         options.JsonSerializerOptions.Converters.Add(new UtcDateTimeJsonConverter());
     });
+builder.Services.PostConfigure<ApiBehaviorOptions>(options =>
+{
+    var innerFactory = options.InvalidModelStateResponseFactory;
+    options.InvalidModelStateResponseFactory = context =>
+        ModelStateErrorCodeEnricher.Apply(innerFactory, context);
+});
 builder.Services.ConfigureHttpJsonOptions(options =>
     options.SerializerOptions.Converters.Add(new UtcDateTimeJsonConverter()));
 builder.Services.AddEndpointsApiExplorer();
@@ -695,6 +703,7 @@ else
                 statusCode = 500,
                 succeeded = false,
                 message = "An unexpected internal server error occurred.",
+                errorCode = ErrorCodes.InternalError,
                 errors = new List<string>(),
                 data = (object?)null
             };

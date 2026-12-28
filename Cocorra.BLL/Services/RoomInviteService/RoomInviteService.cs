@@ -58,15 +58,15 @@ namespace Cocorra.BLL.Services.RoomInviteService
         {
             var room = await _roomRepo.GetByIdAsync(roomId);
             if (room == null)
-                return NotFound<CreateRoomInviteResultDto>("Room not found.");
+                return NotFound<CreateRoomInviteResultDto>("Room not found.").WithErrorCode(ErrorCodes.RoomNotFound);
 
             if (room.Status is RoomStatus.Ended or RoomStatus.Cancelled)
-                return BadRequest<CreateRoomInviteResultDto>("This room is no longer available.");
+                return BadRequest<CreateRoomInviteResultDto>("This room is no longer available.").WithErrorCode(ErrorCodes.RoomEnded);
 
             // A join to a private room only queues a request for the host, so an invite could
             // not deliver what it promises. Out of scope until that flow is designed.
             if (room.IsPrivate)
-                return BadRequest<CreateRoomInviteResultDto>("Invites are not available for private rooms.");
+                return BadRequest<CreateRoomInviteResultDto>("Invites are not available for private rooms.").WithErrorCode(ErrorCodes.InviteNotAvailable);
 
             if (room.HostId != callerId)
             {
@@ -79,7 +79,8 @@ namespace Cocorra.BLL.Services.RoomInviteService
             var maxActive = _settings.MaxActivePerInviterPerRoom;
             if (await _inviteRepo.CountUsableAsync(callerId, roomId, now) >= maxActive)
                 return BadRequest<CreateRoomInviteResultDto>(
-                    $"You already have {maxActive} active invites for this room. Revoke one or wait for one to expire.");
+                    $"You already have {maxActive} active invites for this room. Revoke one or wait for one to expire.")
+                    .WithErrorCode(ErrorCodes.InviteLimitReached);
 
             var hours = Math.Clamp(
                 dto?.ExpiresInHours ?? _settings.DefaultLifetimeHours,
@@ -117,11 +118,11 @@ namespace Cocorra.BLL.Services.RoomInviteService
         public async Task<Response<ResolveRoomInviteDto>> ResolveInviteAsync(string inviteCode)
         {
             if (!InviteCodeGenerator.IsWellFormed(inviteCode))
-                return NotFound<ResolveRoomInviteDto>(InviteNotFound);
+                return NotFound<ResolveRoomInviteDto>(InviteNotFound).WithErrorCode(ErrorCodes.InviteNotFound);
 
             var invite = await _inviteRepo.GetByCodeAsync(inviteCode);
             if (invite == null)
-                return NotFound<ResolveRoomInviteDto>(InviteNotFound);
+                return NotFound<ResolveRoomInviteDto>(InviteNotFound).WithErrorCode(ErrorCodes.InviteNotFound);
 
             var room = await _roomRepo.GetByIdAsync(invite.RoomId);
             var status = GetEffectiveStatus(invite, room, DateTime.UtcNow);
@@ -140,17 +141,17 @@ namespace Cocorra.BLL.Services.RoomInviteService
             var dto = ToResolveDto(invite, status);
             return status == RoomInviteStatus.Active
                 ? Success(dto)
-                : Gone(dto, GoneMessage(status));
+                : Gone(dto, GoneMessage(status)).WithErrorCode(GoneErrorCode(status));
         }
 
         public async Task<Response<object>> AcceptInviteAsync(string inviteCode, Guid userId)
         {
             if (!InviteCodeGenerator.IsWellFormed(inviteCode))
-                return NotFound<object>(InviteNotFound);
+                return NotFound<object>(InviteNotFound).WithErrorCode(ErrorCodes.InviteNotFound);
 
             var invite = await _inviteRepo.GetByCodeAsync(inviteCode);
             if (invite == null)
-                return NotFound<object>(InviteNotFound);
+                return NotFound<object>(InviteNotFound).WithErrorCode(ErrorCodes.InviteNotFound);
 
             TrackInviteEvent(EventTypes.RoomInviteAcceptAttempted, userId, invite);
 
@@ -160,20 +161,20 @@ namespace Cocorra.BLL.Services.RoomInviteService
             if (status != RoomInviteStatus.Active)
             {
                 TrackAcceptFailed(userId, invite, status.ToString().ToLowerInvariant());
-                return Gone<object>(ToResolveDto(invite, status), GoneMessage(status));
+                return Gone<object>(ToResolveDto(invite, status), GoneMessage(status)).WithErrorCode(GoneErrorCode(status));
             }
 
             // Re-checked here rather than trusted from creation time.
             if (room!.IsPrivate)
             {
                 TrackAcceptFailed(userId, invite, "private_room");
-                return BadRequest<object>("Invites are not available for private rooms.");
+                return BadRequest<object>("Invites are not available for private rooms.").WithErrorCode(ErrorCodes.InviteNotAvailable);
             }
 
             if (invite.InviterUserId == userId)
             {
                 TrackAcceptFailed(userId, invite, "own_invite");
-                return BadRequest<object>("You cannot accept your own invite.");
+                return BadRequest<object>("You cannot accept your own invite.").WithErrorCode(ErrorCodes.InviteOwn);
             }
 
             // Already in the room: hand back a fresh token and leave the invite for someone else.
@@ -205,7 +206,7 @@ namespace Cocorra.BLL.Services.RoomInviteService
             var outcome = await _inviteRepo.ExecuteInTransactionAsync<Response<object>>(async () =>
             {
                 if (!await _inviteRepo.TryConsumeAsync(invite.Id, userId, now))
-                    return (false, Conflict<object>("This invite has already been used."));
+                    return (false, Conflict<object>("This invite has already been used.").WithErrorCode(ErrorCodes.InviteUsed));
 
                 var join = await _roomService.JoinRoomAsync(room.Id, userId);
                 if (!join.Succeeded)
@@ -236,11 +237,11 @@ namespace Cocorra.BLL.Services.RoomInviteService
         public async Task<Response<ResolveRoomInviteDto>> RevokeInviteAsync(string inviteCode, Guid callerId, bool isAdmin)
         {
             if (!InviteCodeGenerator.IsWellFormed(inviteCode))
-                return NotFound<ResolveRoomInviteDto>(InviteNotFound);
+                return NotFound<ResolveRoomInviteDto>(InviteNotFound).WithErrorCode(ErrorCodes.InviteNotFound);
 
             var invite = await _inviteRepo.GetByCodeAsync(inviteCode);
             if (invite == null)
-                return NotFound<ResolveRoomInviteDto>(InviteNotFound);
+                return NotFound<ResolveRoomInviteDto>(InviteNotFound).WithErrorCode(ErrorCodes.InviteNotFound);
 
             var room = await _roomRepo.GetByIdAsync(invite.RoomId);
 
@@ -253,7 +254,7 @@ namespace Cocorra.BLL.Services.RoomInviteService
             var now = DateTime.UtcNow;
             var status = GetEffectiveStatus(invite, room, now);
             if (status != RoomInviteStatus.Active)
-                return Gone(ToResolveDto(invite, status), GoneMessage(status));
+                return Gone(ToResolveDto(invite, status), GoneMessage(status)).WithErrorCode(GoneErrorCode(status));
 
             if (!await _inviteRepo.TryRevokeAsync(invite.Id, callerId, now))
             {
@@ -262,7 +263,7 @@ namespace Cocorra.BLL.Services.RoomInviteService
                 var currentStatus = current == null
                     ? RoomInviteStatus.Revoked
                     : GetEffectiveStatus(current, room, now);
-                return Gone(ToResolveDto(current ?? invite, currentStatus), GoneMessage(currentStatus));
+                return Gone(ToResolveDto(current ?? invite, currentStatus), GoneMessage(currentStatus)).WithErrorCode(GoneErrorCode(currentStatus));
             }
 
             if (_eventTracker.NewEventEmissionEnabled)
@@ -329,12 +330,20 @@ namespace Cocorra.BLL.Services.RoomInviteService
             _ => "This invite has expired."
         };
 
+        private static string GoneErrorCode(RoomInviteStatus status) => status switch
+        {
+            RoomInviteStatus.Used => ErrorCodes.InviteUsed,
+            RoomInviteStatus.Revoked => ErrorCodes.InviteRevoked,
+            _ => ErrorCodes.InviteExpired
+        };
+
         /// <summary>JoinRoomAsync's own status and message reach the client unchanged.</summary>
         private static Response<object> PassThroughFailure(Response<JoinRoomResultDto> join) => new()
         {
             StatusCode = join.StatusCode,
             Succeeded = false,
             Message = join.Message,
+            ErrorCode = join.ErrorCode,
             Errors = join.Errors
         };
 

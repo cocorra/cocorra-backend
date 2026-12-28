@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
+using System.Text.Json.Serialization;
 using System.Threading.Tasks;
 
 namespace Cocorra.BLL.Base
@@ -13,8 +14,16 @@ namespace Cocorra.BLL.Base
 
         public bool Succeeded { get; set; }
         public string? Message { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? ErrorCode { get; set; }
         public List<string>? Errors { get; set; }
         public T? Data { get; set; }
+
+        public Response<T> WithErrorCode(string errorCode)
+        {
+            ErrorCode = errorCode;
+            return this;
+        }
         public Response()
         {
 

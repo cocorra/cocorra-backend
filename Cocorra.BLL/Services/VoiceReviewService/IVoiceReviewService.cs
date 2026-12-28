@@ -19,6 +19,7 @@ namespace Cocorra.BLL.Services.VoiceReviewService
             Meta = response.Meta,
             Succeeded = response.Succeeded,
             Message = response.Message,
+            ErrorCode = response.ErrorCode,
             Errors = response.Errors,
             Data = response.Data,
             RevokedUserId = revokedUserId

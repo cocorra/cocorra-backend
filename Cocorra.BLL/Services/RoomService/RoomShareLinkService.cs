@@ -66,7 +66,7 @@ public class RoomShareLinkService : PrivateRoomServiceBase, IRoomShareLinkServic
         if (refusal != null) return refusal;
 
         if (room!.Status is RoomStatus.Ended or RoomStatus.Cancelled)
-            return BadRequest<RoomShareLinkDto>("This room is no longer available.");
+            return BadRequest<RoomShareLinkDto>("This room is no longer available.").WithErrorCode(ErrorCodes.RoomEnded);
 
         var replacement = InviteCodeGenerator.Generate();
         if (!await _roomRepo.TryReplaceInviteTokenAsync(room.Id, room.InviteToken, replacement))
@@ -91,15 +91,15 @@ public class RoomShareLinkService : PrivateRoomServiceBase, IRoomShareLinkServic
     {
         var caller = await _userManager.FindByIdAsync(callerId.ToString());
         if (caller == null || caller.Status != UserStatus.Active)
-            return Forbidden<RoomInvitePreviewDto>("Your account is not active.");
+            return Forbidden<RoomInvitePreviewDto>("Your account is not active.").WithErrorCode(ErrorCodes.AccountNotActive);
 
         if (!InviteCodeGenerator.IsWellFormed(inviteToken))
-            return NotFound<RoomInvitePreviewDto>(InviteNotFound);
+            return NotFound<RoomInvitePreviewDto>(InviteNotFound).WithErrorCode(ErrorCodes.InviteNotFound);
 
         var room = await _roomRepo.GetByInviteTokenAsync(inviteToken);
         // The lookup runs under SQL Server's case-insensitive collation; the token is case-sensitive.
         if (room == null || !room.IsPrivate || !string.Equals(room.InviteToken, inviteToken, StringComparison.Ordinal))
-            return NotFound<RoomInvitePreviewDto>(InviteNotFound);
+            return NotFound<RoomInvitePreviewDto>(InviteNotFound).WithErrorCode(ErrorCodes.InviteNotFound);
 
         return Success(new RoomInvitePreviewDto
         {

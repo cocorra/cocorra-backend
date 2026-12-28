@@ -169,7 +169,7 @@ namespace Cocorra.BLL.Services.SupportService
             {
                 screenshotPath = await _uploadImage.SavePrivateImageAsync(dto.Screenshot, "Support");
                 if (screenshotPath.StartsWith("Error"))
-                    return BadRequest<string>(screenshotPath);
+                    return BadRequest<string>(screenshotPath).WithErrorCode(UploadErrorCodes.FromUploadResult(screenshotPath));
             }
 
             var ticket = new SupportTicket
@@ -200,7 +200,7 @@ namespace Cocorra.BLL.Services.SupportService
             {
                 screenshotPath = await _uploadImage.SavePrivateImageAsync(dto.Screenshot, "Support");
                 if (screenshotPath.StartsWith("Error"))
-                    return BadRequest<string>(screenshotPath);
+                    return BadRequest<string>(screenshotPath).WithErrorCode(UploadErrorCodes.FromUploadResult(screenshotPath));
             }
 
             var report = new Report

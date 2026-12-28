@@ -231,7 +231,7 @@ public class RoomService : ResponseHandler, IRoomService
     public async Task<Response<JoinRoomResultDto>> JoinRoomAsync(Guid roomId, Guid userId, string? inviteToken)
     {
         var room = await _roomRepo.GetByIdAsync(roomId);
-        if (room == null) return NotFound<JoinRoomResultDto>("Room not found.");
+        if (room == null) return NotFound<JoinRoomResultDto>("Room not found.").WithErrorCode(ErrorCodes.RoomNotFound);
 
         // Before the status checks, so a caller without the link learns nothing about the room.
         var admission = PrivateRoomAdmission.Admitted;
@@ -244,11 +244,11 @@ public class RoomService : ResponseHandler, IRoomService
 
         if (room.Status == RoomStatus.Scheduled)
         {
-            return BadRequest<JoinRoomResultDto>("This room has not started yet. You can set a reminder instead.");
+            return BadRequest<JoinRoomResultDto>("This room has not started yet. You can set a reminder instead.").WithErrorCode(ErrorCodes.RoomNotStarted);
         }
         if (room.Status == RoomStatus.Ended || room.Status == RoomStatus.Cancelled)
         {
-            return BadRequest<JoinRoomResultDto>("This room is no longer available.");
+            return BadRequest<JoinRoomResultDto>("This room is no longer available.").WithErrorCode(ErrorCodes.RoomEnded);
         }
 
         var allParticipants = await _roomRepo.GetRoomParticipantsAsync(roomId);
@@ -262,14 +262,14 @@ public class RoomService : ResponseHandler, IRoomService
             if (existingParticipant.Status == ParticipantStatus.Active)
                 return Success(IssueMediaAccess(room, existingParticipant, ResolveFullName(existingParticipant.User)));
 
-            if (existingParticipant.Status == ParticipantStatus.Kicked) return BadRequest<JoinRoomResultDto>("You are banned from this room.");
+            if (existingParticipant.Status == ParticipantStatus.Kicked) return BadRequest<JoinRoomResultDto>("You are banned from this room.").WithErrorCode(ErrorCodes.RoomBanned);
 
             // Knocking again changes nothing and must not re-notify the host.
             if (mustWaitForHost && existingParticipant.Status == ParticipantStatus.PendingApproval)
                 return Success(AwaitingHostResult(), message: AwaitingHostMessage);
 
             var holdsSeat = existingParticipant.Status == ParticipantStatus.PendingApproval;
-            if (!holdsSeat && activeCount >= room.TotalCapacity) return BadRequest<JoinRoomResultDto>("Room is full.");
+            if (!holdsSeat && activeCount >= room.TotalCapacity) return BadRequest<JoinRoomResultDto>("Room is full.").WithErrorCode(ErrorCodes.RoomFull);
 
             var isHost = room.HostId == userId;
             if (existingParticipant.Status == ParticipantStatus.Left && !mustWaitForHost)
@@ -301,7 +301,7 @@ public class RoomService : ResponseHandler, IRoomService
 
         if (activeCount >= room.TotalCapacity)
         {
-            return BadRequest<JoinRoomResultDto>("Room is full.");
+            return BadRequest<JoinRoomResultDto>("Room is full.").WithErrorCode(ErrorCodes.RoomFull);
         }
 
         var newIsHost = room.HostId == userId;
@@ -345,16 +345,16 @@ public class RoomService : ResponseHandler, IRoomService
     {
         var participant = await _roomRepo.GetParticipantAsync(room.Id, userId);
         if (participant?.Status == ParticipantStatus.Kicked)
-            return (default, Forbidden<JoinRoomResultDto>("You are banned from this room."));
+            return (default, Forbidden<JoinRoomResultDto>("You are banned from this room.").WithErrorCode(ErrorCodes.RoomBanned));
         if (participant?.Status == ParticipantStatus.Rejected)
-            return (default, Forbidden<JoinRoomResultDto>("The host declined your request to join this room."));
+            return (default, Forbidden<JoinRoomResultDto>("The host declined your request to join this room.").WithErrorCode(ErrorCodes.RoomJoinDeclined));
 
         if (room.HostId == userId)
             return (PrivateRoomAdmission.Admitted, null);
 
         var user = await _userManager.FindByIdAsync(userId.ToString());
         if (user == null || user.Status != UserStatus.Active)
-            return (default, Forbidden<JoinRoomResultDto>("Your account is not active."));
+            return (default, Forbidden<JoinRoomResultDto>("Your account is not active.").WithErrorCode(ErrorCodes.AccountNotActive));
 
         if (await _userManager.IsInRoleAsync(user, AppRoles.Admin))
             return (PrivateRoomAdmission.Admitted, null);
@@ -363,7 +363,7 @@ public class RoomService : ResponseHandler, IRoomService
             return (PrivateRoomAdmission.Admitted, null);
 
         if (!InviteTokenMatches(room.InviteToken, inviteToken))
-            return (default, Forbidden<JoinRoomResultDto>(PrivateRoomRefusal));
+            return (default, Forbidden<JoinRoomResultDto>(PrivateRoomRefusal).WithErrorCode(ErrorCodes.RoomInviteRequired));
 
         return (room.RequireHostApproval ? PrivateRoomAdmission.AwaitingHost : PrivateRoomAdmission.Admitted, null);
     }
@@ -422,23 +422,23 @@ public class RoomService : ResponseHandler, IRoomService
     public async Task<Response<bool>> ApproveUserAsync(Guid roomId, Guid targetUserId, Guid hostId)
     {
         var room = await _roomRepo.GetByIdAsync(roomId);
-        if (room == null) return NotFound<bool>("Room not found.");
+        if (room == null) return NotFound<bool>("Room not found.").WithErrorCode(ErrorCodes.RoomNotFound);
 
         if (room.HostId != hostId)
-            return BadRequest<bool>("Only the host can approve join requests.");
+            return BadRequest<bool>("Only the host can approve join requests.").WithErrorCode(ErrorCodes.RoomHostOnly);
 
         var participant = await _roomRepo.GetParticipantAsync(roomId, targetUserId);
         if (participant == null)
-            return NotFound<bool>("User request not found.");
+            return NotFound<bool>("User request not found.").WithErrorCode(ErrorCodes.JoinRequestNotFound);
 
         if (participant.Status == ParticipantStatus.Active)
             return Success(true, message: "User is already active in the room.");
 
         if (participant.Status != ParticipantStatus.PendingApproval)
-            return BadRequest<bool>("This user has no pending join request.");
+            return BadRequest<bool>("This user has no pending join request.").WithErrorCode(ErrorCodes.JoinRequestNotFound);
 
         if (room.Status != RoomStatus.Live)
-            return BadRequest<bool>("This room is not live.");
+            return BadRequest<bool>("This room is not live.").WithErrorCode(ErrorCodes.RoomNotLive);
 
         participant.Status = ParticipantStatus.Active;
         await _roomRepo.UpdateParticipantAsync(participant);
@@ -474,7 +474,7 @@ public class RoomService : ResponseHandler, IRoomService
     public async Task<Response<RoomStateDto>> GetRoomStateAsync(Guid roomId, Guid currentUserId)
     {
         var room = await _roomRepo.GetByIdAsync(roomId);
-        if (room == null) return NotFound<RoomStateDto>("Room not found.");
+        if (room == null) return NotFound<RoomStateDto>("Room not found.").WithErrorCode(ErrorCodes.RoomNotFound);
 
         // This method mints a LiveKit token, and GET /Room/{id}/Token exists solely to call it,
         // so room status is an authorization check here and not merely a state read. It used to
@@ -483,13 +483,13 @@ public class RoomService : ResponseHandler, IRoomService
         // DeleteAccountAsync did. Check the room's own status instead.
         if (room.Status != RoomStatus.Live)
         {
-            return BadRequest<RoomStateDto>("This room is not live.");
+            return BadRequest<RoomStateDto>("This room is not live.").WithErrorCode(ErrorCodes.RoomNotLive);
         }
 
         var currentParticipant = await _roomRepo.GetParticipantAsync(roomId, currentUserId);
         if (currentParticipant == null || currentParticipant.Status != ParticipantStatus.Active)
         {
-            return BadRequest<RoomStateDto>("You are not an active member of this room.");
+            return BadRequest<RoomStateDto>("You are not an active member of this room.").WithErrorCode(ErrorCodes.RoomNotMember);
         }
 
         var participants = await _roomRepo.GetRoomParticipantsAsync(roomId);
@@ -586,15 +586,15 @@ public class RoomService : ResponseHandler, IRoomService
     public async Task<Response<ParticipantMbtiDto>> GetParticipantMbtiAsync(Guid roomId, Guid targetUserId, Guid currentUserId)
     {
         var room = await _roomRepo.GetByIdAsync(roomId);
-        if (room == null) return NotFound<ParticipantMbtiDto>("Room not found.");
-        if (room.Status != RoomStatus.Live) return BadRequest<ParticipantMbtiDto>("This room is not live.");
+        if (room == null) return NotFound<ParticipantMbtiDto>("Room not found.").WithErrorCode(ErrorCodes.RoomNotFound);
+        if (room.Status != RoomStatus.Live) return BadRequest<ParticipantMbtiDto>("This room is not live.").WithErrorCode(ErrorCodes.RoomNotLive);
 
         var caller = await _roomRepo.GetParticipantAsync(roomId, currentUserId);
         if (caller == null || caller.Status != ParticipantStatus.Active)
-            return BadRequest<ParticipantMbtiDto>("You are not an active member of this room.");
+            return BadRequest<ParticipantMbtiDto>("You are not an active member of this room.").WithErrorCode(ErrorCodes.RoomNotMember);
 
         if (!await IsRoomStaffAsync(room, currentUserId, caller.User))
-            return Forbidden<ParticipantMbtiDto>("Only room staff can view a participant's MBTI.");
+            return Forbidden<ParticipantMbtiDto>("Only room staff can view a participant's MBTI.").WithErrorCode(ErrorCodes.RoomHostOnly);
 
         // Scoped to people actually in this room, so the endpoint cannot be used to look up
         // any user's MBTI by id. The host counts even before their participant row exists.
@@ -603,7 +603,7 @@ public class RoomService : ResponseHandler, IRoomService
         if (targetUser == null && targetUserId == room.HostId)
             targetUser = target?.User ?? room.Host ?? await _userManager.FindByIdAsync(room.HostId.ToString());
         if (targetUser == null)
-            return NotFound<ParticipantMbtiDto>("This user is not an active member of this room.");
+            return NotFound<ParticipantMbtiDto>("This user is not an active member of this room.").WithErrorCode(ErrorCodes.RoomNotMember);
 
         return Success(new ParticipantMbtiDto
         {
@@ -707,16 +707,16 @@ public class RoomService : ResponseHandler, IRoomService
     public async Task<Response<string>> StartScheduledRoomAsync(Guid roomId, Guid hostId)
     {
         var room = await _roomRepo.GetByIdAsync(roomId);
-        if (room == null) return NotFound<string>("Room not found.");
+        if (room == null) return NotFound<string>("Room not found.").WithErrorCode(ErrorCodes.RoomNotFound);
 
         if (room.HostId != hostId)
-            return BadRequest<string>("Only the host can start this room.");
+            return BadRequest<string>("Only the host can start this room.").WithErrorCode(ErrorCodes.RoomHostOnly);
 
         if (room.Status == RoomStatus.Live)
-            return BadRequest<string>("This room is already live.");
+            return BadRequest<string>("This room is already live.").WithErrorCode(ErrorCodes.RoomAlreadyLive);
 
         if (room.Status == RoomStatus.Ended || room.Status == RoomStatus.Cancelled)
-            return BadRequest<string>("This room is no longer available.");
+            return BadRequest<string>("This room is no longer available.").WithErrorCode(ErrorCodes.RoomEnded);
 
         room.Status = RoomStatus.Live;
         // Go-live path 2 of 2. This is the path StartDate is wrong for — the host may be
@@ -809,10 +809,18 @@ public class RoomService : ResponseHandler, IRoomService
     public async Task<Response<string>> ToggleReminderAsync(Guid roomId, Guid userId)
     {
         var room = await _roomRepo.GetByIdAsync(roomId);
-        if (room == null) return NotFound<string>("Room not found.");
+        if (room == null) return NotFound<string>("Room not found.").WithErrorCode(ErrorCodes.RoomNotFound);
 
         if (room.Status != RoomStatus.Scheduled)
-            return BadRequest<string>("You can only set reminders for scheduled rooms.");
+        {
+            var errorCode = room.Status switch
+            {
+                RoomStatus.Live => ErrorCodes.RoomAlreadyLive,
+                RoomStatus.Ended or RoomStatus.Cancelled => ErrorCodes.RoomEnded,
+                _ => ErrorCodes.BadRequest
+            };
+            return BadRequest<string>("You can only set reminders for scheduled rooms.").WithErrorCode(errorCode);
+        }
 
         var existingReminder = await _roomRepo.GetRoomReminderAsync(roomId, userId);
 
@@ -866,13 +874,13 @@ public class RoomService : ResponseHandler, IRoomService
         Guid roomId, Guid hostId, string endReason = RoomEndReasons.HostEnded)
     {
         var room = await _roomRepo.GetByIdAsync(roomId);
-        if (room == null) return NotFound<string>("Room not found.");
+        if (room == null) return NotFound<string>("Room not found.").WithErrorCode(ErrorCodes.RoomNotFound);
 
         if (room.HostId != hostId)
-            return BadRequest<string>("Only the host can end this room.");
+            return BadRequest<string>("Only the host can end this room.").WithErrorCode(ErrorCodes.RoomHostOnly);
 
         if (room.Status == RoomStatus.Ended || room.Status == RoomStatus.Cancelled)
-            return BadRequest<string>("This room has already ended.");
+            return BadRequest<string>("This room has already ended.").WithErrorCode(ErrorCodes.RoomEnded);
 
         if (room.Status == RoomStatus.Live)
         {

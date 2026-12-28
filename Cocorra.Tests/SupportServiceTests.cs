@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Threading.Tasks;
+using Cocorra.BLL.Base;
 using Cocorra.BLL.Services.EventTracking;
 using Cocorra.BLL.Services.NotificationService;
 using Cocorra.BLL.Services.RealTimeNotifier;
@@ -217,6 +218,51 @@ public class SupportServiceTests
         Assert.True(result.Succeeded);
         _supportRepoMock.Verify(r => r.AddReportAsync(It.Is<Report>(rep =>
             rep.ScreenshotPath == "Uploads/img/Support/report.png")), Times.Once);
+    }
+
+    [Theory]
+    [InlineData("Error:FileTooLarge", ErrorCodes.FileTooLarge)]
+    [InlineData("Error:InvalidExtension", ErrorCodes.FileTypeNotSupported)]
+    [InlineData("Error:FakeImage", ErrorCodes.FileTypeNotSupported)]
+    [InlineData("Error:ServerException", ErrorCodes.UploadFailed)]
+    public async Task SubmitTicketAndReport_ScreenshotUploadError_ReturnsMappedErrorCodeUnchangedMessageAndStoresNothing(
+        string uploadResult,
+        string expectedErrorCode)
+    {
+        var fileMock = new Mock<IFormFile>();
+        fileMock.Setup(f => f.Length).Returns(100);
+        _uploadImageMock.Setup(u => u.SavePrivateImageAsync(fileMock.Object, "Support"))
+            .ReturnsAsync(uploadResult);
+
+        var ticketResult = await _service.SubmitTicketAsync(Guid.NewGuid(), new SubmitSupportTicketDto
+        {
+            Type = SupportTicketType.TechnicalProblem,
+            Message = "Button not working",
+            Screenshot = fileMock.Object
+        });
+
+        Assert.False(ticketResult.Succeeded);
+        Assert.Equal(HttpStatusCode.BadRequest, ticketResult.StatusCode);
+        Assert.Equal(expectedErrorCode, ticketResult.ErrorCode);
+        Assert.Equal(uploadResult, ticketResult.Message);
+        _supportRepoMock.Verify(r => r.AddTicketAsync(It.IsAny<SupportTicket>()), Times.Never);
+
+        var reportResult = await _service.SubmitReportAsync(Guid.NewGuid(), new SubmitReportDto
+        {
+            ReportedUserId = Guid.NewGuid(),
+            Category = ReportCategory.Spam,
+            Description = "Spamming",
+            Screenshot = fileMock.Object
+        });
+
+        Assert.False(reportResult.Succeeded);
+        Assert.Equal(HttpStatusCode.BadRequest, reportResult.StatusCode);
+        Assert.Equal(expectedErrorCode, reportResult.ErrorCode);
+        Assert.Equal(uploadResult, reportResult.Message);
+        _supportRepoMock.Verify(r => r.AddReportAsync(It.IsAny<Report>()), Times.Never);
+        _eventTrackerMock.Verify(
+            t => t.Track(It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<object?>()),
+            Times.Never);
     }
 
     [Fact]

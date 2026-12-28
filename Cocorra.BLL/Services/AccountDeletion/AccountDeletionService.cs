@@ -94,11 +94,11 @@ namespace Cocorra.BLL.Services.AccountDeletion
             if (user == null || user.Status == UserStatus.Deleted)
             {
                 DummyPasswordCheck.Run(_userManager.PasswordHasher, password);
-                return BadRequest<string>(InvalidCredentialsMessage);
+                return BadRequest<string>(InvalidCredentialsMessage).WithErrorCode(ErrorCodes.InvalidCredentials);
             }
 
             if (!await _userManager.CheckPasswordAsync(user, password))
-                return BadRequest<string>(InvalidCredentialsMessage);
+                return BadRequest<string>(InvalidCredentialsMessage).WithErrorCode(ErrorCodes.InvalidCredentials);
 
             return await DeleteAsync(user, DeletionChannel.Credentials);
         }
@@ -111,7 +111,7 @@ namespace Cocorra.BLL.Services.AccountDeletion
 
             // Erasing a banned account would free its email for a clean re-registration.
             if (await IsSanctionedAsync(user))
-                return Forbidden<string>(LockedAccountMessage);
+                return Forbidden<string>(LockedAccountMessage).WithErrorCode(ErrorCodes.AccountLocked);
 
             var userId = user.Id;
             var previousStatus = user.Status;
