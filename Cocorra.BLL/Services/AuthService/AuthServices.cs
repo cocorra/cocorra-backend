@@ -182,7 +182,7 @@ namespace Cocorra.BLL.Services.AuthServices
                     // via ResendOtp.
                     var fullImagePath = EmailTemplates.ResolveLogoUrl(_configuration["EmailSettings:LogoUrl"]);
                     _otpAttemptLimiter.TryBeginSend(user.Email!, OtpPurposes.EmailConfirmation);
-                    if (!_emailQueue.TryEnqueueOtpEmail(user.Id, OtpPurposes.EmailConfirmation, user.Email!, user.FirstName, fullImagePath))
+                    if (!_emailQueue.TryEnqueueOtpEmail(user.Id, OtpPurposes.EmailConfirmation, user.Email!, user.FirstName, fullImagePath, user.PreferredLanguage))
                     {
                         _logger?.LogError("Email queue full; verification email for user {UserId} was not sent", user.Id);
                     }
@@ -336,7 +336,7 @@ namespace Cocorra.BLL.Services.AuthServices
 
             // Issued and sent in the background, not awaited: doing that work only for real
             // accounts would let the response time reveal which emails are registered.
-            if (!_emailQueue.TryEnqueueOtpEmail(user.Id, OtpPurposes.PasswordReset, user.Email!, user.FirstName, fullImagePath))
+            if (!_emailQueue.TryEnqueueOtpEmail(user.Id, OtpPurposes.PasswordReset, user.Email!, user.FirstName, fullImagePath, user.PreferredLanguage))
             {
                 _logger?.LogError("Email queue full; password reset email for user {UserId} was not sent", user.Id);
             }

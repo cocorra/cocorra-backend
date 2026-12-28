@@ -175,7 +175,7 @@ public class EmailServiceTests
         var (service, handler) = Create(BuildConfig());
 
         await service.SendOtpEmailAsync(
-            "user@example.com", "Ali", "user@example.com", "123456", "https://img.example.com/logo.png");
+            "user@example.com", "Ali", "user@example.com", "123456", "https://img.example.com/logo.png", "ar");
 
         Assert.Equal(1, handler.CallCount);
         using var doc = JsonDocument.Parse(handler.Body!);
@@ -197,7 +197,7 @@ public class EmailServiceTests
         var (service, handler) = Create(BuildConfig());
 
         await service.SendPasswordResetEmailAsync(
-            "user@example.com", "Ali", "user@example.com", "654321", "https://img.example.com/logo.png");
+            "user@example.com", "Ali", "user@example.com", "654321", "https://img.example.com/logo.png", "ar");
 
         Assert.Equal(1, handler.CallCount);
         using var doc = JsonDocument.Parse(handler.Body!);

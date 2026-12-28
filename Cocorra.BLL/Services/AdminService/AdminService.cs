@@ -476,28 +476,29 @@ namespace Cocorra.BLL.Services.AdminService
             if (string.IsNullOrEmpty(user.Email)) return;
 
             var firstName = user.FirstName ?? string.Empty;
+            var language = user.PreferredLanguage;
 
             switch (newStatus)
             {
                 case UserStatus.Pending:
                     await _emailService.SendEmailAsync(
                         user.Email,
-                        "كوكورا — تم استلام العينة الصوتية للتحقق",
-                        EmailTemplates.VerificationPending(firstName, _emailLogoUrl));
+                        EmailSubjects.VerificationPending(language),
+                        EmailTemplates.VerificationPending(firstName, _emailLogoUrl, language));
                     break;
 
                 case UserStatus.Active:
                     await _emailService.SendEmailAsync(
                         user.Email,
-                        "كوكورا — أهلاً بك! تم توثيق حسابك بنجاح (Verified) ✅",
-                        EmailTemplates.AccountVerified(firstName, _emailLogoUrl));
+                        EmailSubjects.AccountVerified(language),
+                        EmailTemplates.AccountVerified(firstName, _emailLogoUrl, language));
                     break;
 
                 case UserStatus.ReRecord:
                     await _emailService.SendEmailAsync(
                         user.Email,
-                        "كوكورا — مطلوب إعادة تسجيل العينة الصوتية",
-                        EmailTemplates.ReRecordRequired(firstName, _emailLogoUrl));
+                        EmailSubjects.ReRecordRequired(language),
+                        EmailTemplates.ReRecordRequired(firstName, _emailLogoUrl, language));
                     break;
 
                 default:

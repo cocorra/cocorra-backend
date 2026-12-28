@@ -52,7 +52,7 @@ public class OTPServiceTests
         Assert.True(result.Succeeded);
         Assert.Equal(HttpStatusCode.OK, result.StatusCode);
         Assert.Equal(OTPService.ResendGenericMessage, result.Data);
-        _emailServiceMock.Verify(e => e.SendOtpEmailAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        _emailServiceMock.Verify(e => e.SendOtpEmailAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -67,7 +67,7 @@ public class OTPServiceTests
         Assert.True(result.Succeeded);
         Assert.Equal(HttpStatusCode.OK, result.StatusCode);
         Assert.Equal(OTPService.ResendGenericMessage, result.Data);
-        _emailServiceMock.Verify(e => e.SendOtpEmailAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        _emailServiceMock.Verify(e => e.SendOtpEmailAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -84,6 +84,7 @@ public class OTPServiceTests
         _emailServiceMock.Verify(e => e.SendOtpEmailAsync(
             email, "Ali", email, "123456",
             "https://admin.cocorraapp.com/cocorra-logo.jpg",
+            It.IsAny<string>(),
             It.IsAny<CancellationToken>()), Times.Once);
     }
 
@@ -111,6 +112,7 @@ public class OTPServiceTests
             "Ali",
             email,
             "123456",
+            It.IsAny<string>(),
             It.IsAny<string>(),
             It.IsAny<CancellationToken>()
         ), Times.Once);

@@ -31,11 +31,11 @@ public class EmailTemplatesSecurityTests
 
     public static IEnumerable<object[]> AllTemplates()
     {
-        yield return new object[] { "Otp", (Func<string, string, string>)((name, logo) => EmailTemplates.Otp(name, "a@b.com", "123456", logo)) };
-        yield return new object[] { "PasswordReset", (Func<string, string, string>)((name, logo) => EmailTemplates.PasswordReset(name, "a@b.com", "123456", logo)) };
-        yield return new object[] { "VerificationPending", (Func<string, string, string>)EmailTemplates.VerificationPending };
-        yield return new object[] { "AccountVerified", (Func<string, string, string>)EmailTemplates.AccountVerified };
-        yield return new object[] { "ReRecordRequired", (Func<string, string, string>)EmailTemplates.ReRecordRequired };
+        yield return new object[] { "Otp", (Func<string, string, string>)((name, logo) => EmailTemplates.Otp(name, "a@b.com", "123456", logo, "ar")) };
+        yield return new object[] { "PasswordReset", (Func<string, string, string>)((name, logo) => EmailTemplates.PasswordReset(name, "a@b.com", "123456", logo, "ar")) };
+        yield return new object[] { "VerificationPending", (Func<string, string, string>)((name, logo) => EmailTemplates.VerificationPending(name, logo, "ar")) };
+        yield return new object[] { "AccountVerified", (Func<string, string, string>)((name, logo) => EmailTemplates.AccountVerified(name, logo, "ar")) };
+        yield return new object[] { "ReRecordRequired", (Func<string, string, string>)((name, logo) => EmailTemplates.ReRecordRequired(name, logo, "ar")) };
     }
 
     [Theory]
@@ -86,16 +86,16 @@ public class EmailTemplatesSecurityTests
 
         // Malicious userName must not appear raw; HTML-encoded version must appear
         string htmlWithName = templateName == "Otp"
-            ? EmailTemplates.Otp(maliciousInput, "safe@example.com", "123456", "https://logo.png")
-            : EmailTemplates.PasswordReset(maliciousInput, "safe@example.com", "123456", "https://logo.png");
+            ? EmailTemplates.Otp(maliciousInput, "safe@example.com", "123456", "https://logo.png", "ar")
+            : EmailTemplates.PasswordReset(maliciousInput, "safe@example.com", "123456", "https://logo.png", "ar");
 
         Assert.DoesNotContain(maliciousInput, htmlWithName);
         Assert.Contains(expectedEncoded, htmlWithName);
 
         // Malicious email must not appear raw; HTML-encoded version must appear
         string htmlWithEmail = templateName == "Otp"
-            ? EmailTemplates.Otp("SafeUser", maliciousInput, "123456", "https://logo.png")
-            : EmailTemplates.PasswordReset("SafeUser", maliciousInput, "123456", "https://logo.png");
+            ? EmailTemplates.Otp("SafeUser", maliciousInput, "123456", "https://logo.png", "ar")
+            : EmailTemplates.PasswordReset("SafeUser", maliciousInput, "123456", "https://logo.png", "ar");
 
         Assert.DoesNotContain(maliciousInput, htmlWithEmail);
         Assert.Contains(expectedEncoded, htmlWithEmail);
@@ -107,8 +107,8 @@ public class EmailTemplatesSecurityTests
     public void EmailTemplates_FooterSpecifiesValidFor6Minutes_Not10Minutes(string templateName)
     {
         string html = templateName == "Otp"
-            ? EmailTemplates.Otp("User", "user@example.com", "123456", "https://logo.png")
-            : EmailTemplates.PasswordReset("User", "user@example.com", "123456", "https://logo.png");
+            ? EmailTemplates.Otp("User", "user@example.com", "123456", "https://logo.png", "ar")
+            : EmailTemplates.PasswordReset("User", "user@example.com", "123456", "https://logo.png", "ar");
 
         Assert.Contains("valid for 6 minutes", html);
         Assert.DoesNotContain("10 minutes", html);

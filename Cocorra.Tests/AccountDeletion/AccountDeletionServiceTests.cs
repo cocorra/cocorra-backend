@@ -2,6 +2,7 @@ using System.Net;
 using Cocorra.BLL.Services.AccountDeletion;
 using Cocorra.BLL.Services.Email;
 using Cocorra.BLL.Services.EventTracking;
+using Cocorra.DAL.AppMetaData;
 using Cocorra.DAL.Enums;
 using Cocorra.DAL.Models;
 using Microsoft.EntityFrameworkCore;
@@ -59,7 +60,7 @@ public sealed class AccountDeletionServiceTests : IDisposable
         await _h.CreateDeletionService().DeleteOwnAccountAsync(user.Id);
 
         _h.EmailService.Verify(e => e.SendEmailAsync(
-            "effects@cocorra.test", AccountDeletionService.AccountDeletedEmailSubject, It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
+            "effects@cocorra.test", EmailSubjects.AccountDeleted(SupportedLanguages.Default), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
         Assert.Contains("effects", sentHtml);
         Assert.Contains("2026-11-28 12:00", sentHtml);
         _h.UploadVoice.Verify(v => v.DeleteVoiceAsync("voices/effects.mp3", user.Id, "AccountDeletion"), Times.Once);

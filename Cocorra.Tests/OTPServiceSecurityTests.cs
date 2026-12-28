@@ -228,6 +228,7 @@ public class OTPServiceSecurityTests
             email,
             "112233",
             It.IsAny<string>(),
+            It.IsAny<string>(),
             It.IsAny<CancellationToken>()
         ), Times.Once);
     }
@@ -241,7 +242,7 @@ public class OTPServiceSecurityTests
         _otpCodesMock.Setup(m => m.IssueAsync(user.Id, OtpPurposes.EmailConfirmation, It.IsAny<CancellationToken>()))
             .ReturnsAsync("445566");
         _emailServiceMock.Setup(e => e.SendOtpEmailAsync(
-            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()
         )).ThrowsAsync(new HttpRequestException("Connection refused"));
 
         var result = await _service.ResendOtpAsync(email);

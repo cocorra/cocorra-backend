@@ -58,7 +58,7 @@ namespace Cocorra.BLL.Services.OTPService
 
             // Issued and sent in the background, not awaited: doing that work only for real
             // accounts would let the response time reveal which emails are registered.
-            if (!_emailQueue.TryEnqueueOtpEmail(user.Id, OtpPurposes.EmailConfirmation, user.Email!, user.FirstName, fullImagePath))
+            if (!_emailQueue.TryEnqueueOtpEmail(user.Id, OtpPurposes.EmailConfirmation, user.Email!, user.FirstName, fullImagePath, user.PreferredLanguage))
             {
                 _logger?.LogError("Email queue full; verification email for user {UserId} was not sent", user.Id);
             }
