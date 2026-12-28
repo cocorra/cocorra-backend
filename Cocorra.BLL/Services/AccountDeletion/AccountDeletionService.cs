@@ -128,7 +128,7 @@ namespace Cocorra.BLL.Services.AccountDeletion
                 return scrubbed;
 
             await _sessionTerminator.TerminateAsync(userId, SessionTerminationReason);
-            DeleteStoredAssets(userId, voicePath, profilePicturePath);
+            await DeleteStoredAssetsAsync(userId, voicePath, profilePicturePath);
             await RecordAuditAsync(userId, roles, previousStatus, channel);
             _eventTracker.Track(EventTypes.AccountDeleted, userId, new { channel = channel.ToString() });
             EnqueueConfirmationEmail(userId, originalEmail, originalFirstName, deletedAtUtc);
@@ -322,9 +322,9 @@ namespace Cocorra.BLL.Services.AccountDeletion
         /// The voice sample is biometric data under PDPL. Best-effort: the account is already
         /// gone, so a storage failure must not report the deletion as failed.
         /// </summary>
-        private void DeleteStoredAssets(Guid userId, string? voicePath, string? profilePicturePath)
+        private async Task DeleteStoredAssetsAsync(Guid userId, string? voicePath, string? profilePicturePath)
         {
-            try { _uploadVoice.DeleteVoice(voicePath); }
+            try { await _uploadVoice.DeleteVoiceAsync(voicePath, userId, "AccountDeletion"); }
             catch (Exception ex) { _logger.LogWarning(ex, "Deleting the voice recording of deleted user {UserId} failed.", userId); }
 
             try { _uploadImage.DeleteImage(profilePicturePath); }

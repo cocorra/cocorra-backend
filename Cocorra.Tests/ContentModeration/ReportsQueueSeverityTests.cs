@@ -74,6 +74,7 @@ public class ReportsQueueSeverityTests : IDisposable
         var service = new SupportService(
             repo,
             Mock.Of<IUploadImage>(),
+            Mock.Of<IUploadVoice>(),
             userManager,
             Mock.Of<INotificationRepository>(),
             Mock.Of<IRealTimeNotifier>(),

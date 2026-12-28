@@ -53,6 +53,7 @@ public class SupportChatPushTests
         public SupportService Build() => new(
             Repo.Object,
             new Mock<IUploadImage>().Object,
+            new Mock<IUploadVoice>().Object,
             Users.Object,
             new Mock<INotificationRepository>().Object,
             new Mock<IRealTimeNotifier>().Object,

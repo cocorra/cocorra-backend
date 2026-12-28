@@ -107,7 +107,7 @@ namespace Cocorra.BLL.Services.AuthServices
                     var profilePicturePath = await _uploadImage.SaveImageAsync(dto.ProfilePicture!);
                     if (profilePicturePath.StartsWith("Error"))
                     {
-                        _uploadVoice.DeleteVoice(voicePathToDelete);
+                        await _uploadVoice.DeleteVoiceAsync(voicePathToDelete, null, "RegistrationRollback");
                         return BadRequest<object>(profilePicturePath);
                     }
                     profilePicturePathToDelete = profilePicturePath;
@@ -128,7 +128,7 @@ namespace Cocorra.BLL.Services.AuthServices
                     var result = await _userManager.CreateAsync(user, dto.Password!);
                     if (!result.Succeeded)
                     {
-                        _uploadVoice.DeleteVoice(voicePathToDelete);
+                        await _uploadVoice.DeleteVoiceAsync(voicePathToDelete, null, "RegistrationRollback");
                         var errors = string.Join(", ", result.Errors.Select(e => e.Description));
                         return BadRequest<object>($"Registration failed: {errors}");
                     }
@@ -176,8 +176,16 @@ namespace Cocorra.BLL.Services.AuthServices
                 }
                 catch (Exception ex)
                 {
-                    await transaction.RollbackAsync();
-                    _uploadVoice.DeleteVoice(voicePathToDelete);
+                    try
+                    {
+                        await transaction.RollbackAsync();
+                    }
+                    catch (Exception rollbackEx)
+                    {
+                        _logger?.LogError(rollbackEx, "Failed to roll back registration transaction");
+                    }
+
+                    await _uploadVoice.DeleteVoiceAsync(voicePathToDelete, null, "RegistrationRollback");
                     _uploadImage.DeleteImage(profilePicturePathToDelete);
                     _logger?.LogError(ex, "Registration failed");
                     return BadRequest<object>("Registration failed. Please try again.");
@@ -453,7 +461,7 @@ namespace Cocorra.BLL.Services.AuthServices
             if (user.Status != UserStatus.ReRecord)
                 return BadRequest<string>("You can only re-record your voice when your status is 'ReRecord'.");
 
-            _uploadVoice.DeleteVoice(user.VoiceVerificationPath);
+            await _uploadVoice.DeleteVoiceAsync(user.VoiceVerificationPath, user.Id, "ReRecordUpload");
 
             var newVoicePath = await _uploadVoice.SaveVoice(voiceFile);
             if (newVoicePath.StartsWith("Error"))

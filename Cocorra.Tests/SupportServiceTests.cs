@@ -31,6 +31,7 @@ public class SupportServiceTests
     private readonly Mock<ISupportRepository> _supportRepoMock = new();
     private readonly FakePrivateFileUrlIssuer FileUrls = new();
     private readonly Mock<IUploadImage> _uploadImageMock = new();
+    private readonly Mock<IUploadVoice> _uploadVoiceMock = new();
     private readonly Mock<UserManager<ApplicationUser>> _userManagerMock = TestIdentityHelper.CreateMockUserManager();
     private readonly Mock<INotificationRepository> _notificationRepoMock = new();
     private readonly Mock<IRealTimeNotifier> _realTimeNotifierMock = new();
@@ -50,6 +51,7 @@ public class SupportServiceTests
         _service = new SupportService(
             _supportRepoMock.Object,
             _uploadImageMock.Object,
+            _uploadVoiceMock.Object,
             _userManagerMock.Object,
             _notificationRepoMock.Object,
             _realTimeNotifierMock.Object,

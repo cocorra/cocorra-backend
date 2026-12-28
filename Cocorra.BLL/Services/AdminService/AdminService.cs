@@ -211,7 +211,7 @@ namespace Cocorra.BLL.Services.AdminService
 
             if (!string.IsNullOrEmpty(voicePathToDelete))
             {
-                _uploadVoice.DeleteVoice(voicePathToDelete);
+                await _uploadVoice.DeleteVoiceAsync(voicePathToDelete, user.Id, $"StatusChange:{newStatus}");
             }
 
             // Rotate security stamp for privileged accounts, terminal bans/rejections, and
@@ -657,6 +657,7 @@ namespace Cocorra.BLL.Services.AdminService
                 return BadRequest<BlockDeviceAndEmailResultDto>("Cannot perform actions on an Admin account.");
 
             var oldStatus = user.Status;
+            var voicePathToDelete = user.VoiceVerificationPath;
 
             user.Status = UserStatus.Banned;
             await _userManager.SetLockoutEnabledAsync(user, true);
@@ -664,8 +665,13 @@ namespace Cocorra.BLL.Services.AdminService
             user.RefreshToken = null;
             user.RefreshTokenExpiryTime = DateTime.UtcNow;
             user.FcmToken = null;
+            user.VoiceVerificationPath = null;
 
-            await _userManager.UpdateAsync(user);
+            var updateResult = await _userManager.UpdateAsync(user);
+            if (updateResult.Succeeded && !string.IsNullOrEmpty(voicePathToDelete))
+            {
+                await _uploadVoice.DeleteVoiceAsync(voicePathToDelete, user.Id, "DeviceBlock");
+            }
             await _userManager.UpdateSecurityStampAsync(user);
             await ReleaseActiveSupportChatsAsync(user.Id);
 

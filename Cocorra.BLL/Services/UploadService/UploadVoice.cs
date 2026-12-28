@@ -8,6 +8,7 @@ using Cocorra.BLL.Services.Storage;
 using System;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Collections.Generic;
 
@@ -15,12 +16,25 @@ namespace Cocorra.BLL.Services.Upload
 {
     public class UploadVoice : IUploadVoice
     {
+        internal static readonly TimeSpan DefaultDeleteAttemptTimeout = TimeSpan.FromSeconds(3);
+        internal static readonly TimeSpan DefaultDegradedAttemptTimeout = TimeSpan.FromMilliseconds(500);
+        internal static readonly TimeSpan[] DefaultRetryDelays =
+        {
+            TimeSpan.FromMilliseconds(200),
+            TimeSpan.FromMilliseconds(600)
+        };
+
         private readonly IWebHostEnvironment _env;
         private readonly IAmazonS3 _s3Client;
         private readonly Cocorra.BLL.Services.UploadService.MinioSettings _settings;
         private readonly ILogger<UploadVoice> _logger;
         private readonly string[] _allowedExtensions = { ".mp3", ".wav", ".m4a", ".ogg", ".aac" };
         private const long _maxFileSize = 3 * 1024 * 1024;
+        private volatile bool _storageDegraded;
+
+        internal TimeSpan DeleteAttemptTimeout { get; init; } = DefaultDeleteAttemptTimeout;
+        internal TimeSpan DegradedAttemptTimeout { get; init; } = DefaultDegradedAttemptTimeout;
+        internal TimeSpan[] RetryDelays { get; init; } = DefaultRetryDelays;
 
         public UploadVoice(IWebHostEnvironment env, IAmazonS3 s3Client, IOptions<Cocorra.BLL.Services.UploadService.MinioSettings> settings, ILogger<UploadVoice> logger)
         {
@@ -71,40 +85,148 @@ namespace Cocorra.BLL.Services.Upload
             }
         }
 
-        public void DeleteVoice(string? voicePath)
+        public async Task DeleteVoiceAsync(string? voicePath, Guid? userId, string reason)
         {
-            if (string.IsNullOrEmpty(voicePath)) return;
+            if (string.IsNullOrWhiteSpace(voicePath)) return;
 
-            try
+            var trimmedPath = voicePath.Trim();
+            if (trimmedPath.StartsWith("Error", StringComparison.OrdinalIgnoreCase)) return;
+
+            // Bare key (current) or full URL (legacy rows).
+            var objectKey = StorageObjectKey.From(trimmedPath, _settings.BucketName);
+            if (objectKey != null)
             {
-                // Bare key (current) or full URL (legacy rows).
-                var objectKey = StorageObjectKey.From(voicePath, _settings.BucketName);
-                if (objectKey != null)
-                {
-                    var deleteRequest = new DeleteObjectRequest
-                    {
-                        BucketName = _settings.BucketName,
-                        Key = objectKey
-                    };
+                await DeleteFromObjectStorageAsync(objectKey, userId, reason);
+            }
+            else if (StorageObjectKey.IsAbsoluteUrl(trimmedPath))
+            {
+                _logger.LogError(
+                    "Voice recording URL {VoiceUrl} could not be resolved to an object key; this log is the only remaining record of the unresolvable reference. Bucket={Bucket}, UserId={UserId}, Reason={Reason}, Attempts={Attempts}",
+                    SanitizeUrlForLogging(trimmedPath),
+                    _settings.BucketName,
+                    userId,
+                    reason,
+                    0);
+            }
 
-                    _s3Client.DeleteObjectAsync(deleteRequest).GetAwaiter().GetResult();
+            if (!StorageObjectKey.IsAbsoluteUrl(trimmedPath))
+            {
+                // Files saved under wwwroot before MinIO: try locally even when object storage failed.
+                TryDeleteLegacyLocalFile(trimmedPath, userId, reason);
+            }
+        }
+
+        private async Task DeleteFromObjectStorageAsync(string objectKey, Guid? userId, string reason)
+        {
+            var deleteRequest = new DeleteObjectRequest
+            {
+                BucketName = _settings.BucketName,
+                Key = objectKey
+            };
+
+            // Degrade to a single short attempt after an exhausted deletion in this scope,
+            // so bulk status transitions do not multiply outage timeouts across up to 200 users.
+            var maxAttempts = _storageDegraded ? 1 : 1 + RetryDelays.Length;
+            var attemptTimeout = _storageDegraded ? DegradedAttemptTimeout : DeleteAttemptTimeout;
+            Exception? lastException = null;
+
+            for (var attempt = 1; attempt <= maxAttempts; attempt++)
+            {
+                try
+                {
+                    using var attemptCts = new CancellationTokenSource(attemptTimeout);
+                    await _s3Client.DeleteObjectAsync(deleteRequest, attemptCts.Token);
+                    _storageDegraded = false;
+                    return;
                 }
-
-                if (!StorageObjectKey.IsAbsoluteUrl(voicePath))
+                catch (Exception ex)
                 {
-                    // Files saved under wwwroot before MinIO: a relative path is also tried locally.
-                    string contentPath = string.IsNullOrWhiteSpace(_env.WebRootPath)
-                        ? Path.Combine(Directory.GetCurrentDirectory(), "wwwroot")
-                        : _env.WebRootPath;
-
-                    var fullPath = Path.Combine(contentPath, voicePath.Replace("/", "\\"));
-                    if (File.Exists(fullPath))
+                    lastException = ex;
+                    if (attempt < maxAttempts)
                     {
-                        File.Delete(fullPath);
+                        var delay = RetryDelays[attempt - 1];
+                        _logger.LogWarning(
+                            ex,
+                            "Voice recording deletion attempt {Attempt} of {MaxAttempts} failed; retrying in {DelayMs} ms. ObjectKey={ObjectKey}, Bucket={Bucket}, UserId={UserId}, Reason={Reason}",
+                            attempt,
+                            maxAttempts,
+                            (int)delay.TotalMilliseconds,
+                            objectKey,
+                            _settings.BucketName,
+                            userId,
+                            reason);
+
+                        if (delay > TimeSpan.Zero)
+                        {
+                            await Task.Delay(delay);
+                        }
                     }
                 }
             }
-            catch { }
+
+            _storageDegraded = true;
+            _logger.LogError(
+                lastException,
+                "Failed to delete voice recording after {Attempts} attempt(s); this log is the only remaining record of the orphaned object key. ObjectKey={ObjectKey}, Bucket={Bucket}, UserId={UserId}, Reason={Reason}",
+                maxAttempts,
+                objectKey,
+                _settings.BucketName,
+                userId,
+                reason);
+        }
+
+        private void TryDeleteLegacyLocalFile(string relativeVoicePath, Guid? userId, string reason)
+        {
+            try
+            {
+                var contentPath = string.IsNullOrWhiteSpace(_env.WebRootPath)
+                    ? Path.Combine(Directory.GetCurrentDirectory(), "wwwroot")
+                    : _env.WebRootPath;
+
+                var normalized = relativeVoicePath
+                    .Replace('/', Path.DirectorySeparatorChar)
+                    .Replace('\\', Path.DirectorySeparatorChar)
+                    .TrimStart(Path.DirectorySeparatorChar);
+
+                if (normalized.Length == 0) return;
+
+                var fullRoot = Path.GetFullPath(contentPath);
+                var rootWithSeparator = Path.EndsInDirectorySeparator(fullRoot)
+                    ? fullRoot
+                    : fullRoot + Path.DirectorySeparatorChar;
+
+                var fullCandidate = Path.GetFullPath(Path.Combine(fullRoot, normalized));
+                var comparison = OperatingSystem.IsWindows()
+                    ? StringComparison.OrdinalIgnoreCase
+                    : StringComparison.Ordinal;
+
+                if (!fullCandidate.StartsWith(rootWithSeparator, comparison)) return;
+
+                if (File.Exists(fullCandidate))
+                {
+                    File.Delete(fullCandidate);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(
+                    ex,
+                    "Failed to delete legacy local voice recording. VoicePath={VoicePath}, UserId={UserId}, Reason={Reason}",
+                    relativeVoicePath,
+                    userId,
+                    reason);
+            }
+        }
+
+        private static string SanitizeUrlForLogging(string rawUrl)
+        {
+            if (Uri.TryCreate(rawUrl, UriKind.Absolute, out var uri))
+            {
+                return $"{uri.Scheme}://{uri.Authority}{uri.AbsolutePath}";
+            }
+
+            var queryOrFragment = rawUrl.IndexOfAny(new[] { '?', '#' });
+            return queryOrFragment >= 0 ? rawUrl[..queryOrFragment] : rawUrl;
         }
 
         private bool IsValidVoiceSignature(IFormFile file)

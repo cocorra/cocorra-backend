@@ -255,41 +255,41 @@ public class UploadServiceTests
     [Theory]
     [InlineData("Uploads/Voices/v.m4a")]
     [InlineData("https://s3.cocorra.com/cocorra-bucket/Uploads/Voices/v.m4a")]
-    public void DeleteVoice_AcceptsKeyOrFullUrl(string stored)
+    public async Task DeleteVoice_AcceptsKeyOrFullUrl(string stored)
     {
-        _s3Mock.Setup(s => s.DeleteObjectAsync(It.IsAny<DeleteObjectRequest>(), default))
+        _s3Mock.Setup(s => s.DeleteObjectAsync(It.IsAny<DeleteObjectRequest>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new DeleteObjectResponse());
 
-        CreateVoiceService().DeleteVoice(stored);
+        await CreateVoiceService().DeleteVoiceAsync(stored, null, "Test");
 
         _s3Mock.Verify(s => s.DeleteObjectAsync(It.Is<DeleteObjectRequest>(r =>
-            r.Key == "Uploads/Voices/v.m4a"), default), Times.Once);
+            r.Key == "Uploads/Voices/v.m4a"), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Theory]
     [InlineData("Error:ServerException")]
     [InlineData("https://s3.cocorra.com/another-bucket/Uploads/Voices/v.m4a")]
-    public void DeleteVoice_NothingInOurBucket_DeletesNothing(string stored)
+    public async Task DeleteVoice_NothingInOurBucket_DeletesNothing(string stored)
     {
-        CreateVoiceService().DeleteVoice(stored);
+        await CreateVoiceService().DeleteVoiceAsync(stored, null, "Test");
 
-        _s3Mock.Verify(s => s.DeleteObjectAsync(It.IsAny<DeleteObjectRequest>(), default), Times.Never);
+        _s3Mock.Verify(s => s.DeleteObjectAsync(It.IsAny<DeleteObjectRequest>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
-    public void DeleteVoice_RemoteHttpUrl_DeletesFromS3()
+    public async Task DeleteVoice_RemoteHttpUrl_DeletesFromS3()
     {
         var service = CreateVoiceService();
         var url = "https://s3.cocorra.com/cocorra-bucket/Uploads/Voices/sample.mp3";
 
-        _s3Mock.Setup(s => s.DeleteObjectAsync(It.IsAny<DeleteObjectRequest>(), default))
+        _s3Mock.Setup(s => s.DeleteObjectAsync(It.IsAny<DeleteObjectRequest>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new DeleteObjectResponse());
 
-        service.DeleteVoice(url);
+        await service.DeleteVoiceAsync(url, null, "Test");
 
         _s3Mock.Verify(s => s.DeleteObjectAsync(It.Is<DeleteObjectRequest>(r =>
             r.BucketName == "cocorra-bucket" &&
-            r.Key == "Uploads/Voices/sample.mp3"), default), Times.Once);
+            r.Key == "Uploads/Voices/sample.mp3"), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]

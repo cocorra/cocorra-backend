@@ -39,6 +39,7 @@ namespace Cocorra.BLL.Services.SupportService
 
         private readonly ISupportRepository _supportRepo;
         private readonly IUploadImage _uploadImage;
+        private readonly IUploadVoice _uploadVoice;
         private readonly UserManager<ApplicationUser> _userManager;
         private readonly INotificationRepository _notificationRepo;
         private readonly IRealTimeNotifier _realTimeNotifier;
@@ -52,6 +53,7 @@ namespace Cocorra.BLL.Services.SupportService
         public SupportService(
             ISupportRepository supportRepo,
             IUploadImage uploadImage,
+            IUploadVoice uploadVoice,
             UserManager<ApplicationUser> userManager,
             INotificationRepository notificationRepo,
             IRealTimeNotifier realTimeNotifier,
@@ -65,6 +67,7 @@ namespace Cocorra.BLL.Services.SupportService
         {
             _supportRepo = supportRepo;
             _uploadImage = uploadImage;
+            _uploadVoice = uploadVoice;
             _userManager = userManager;
             _notificationRepo = notificationRepo;
             _realTimeNotifier = realTimeNotifier;
@@ -749,6 +752,8 @@ namespace Cocorra.BLL.Services.SupportService
 
                     if (reportedUser == null) return NotFound<string>("Reported user not found.");
 
+                    var voicePathToDelete = reportedUser.VoiceVerificationPath;
+
                     reportedUser.Status = UserStatus.Banned;
                     await _userManager.SetLockoutEnabledAsync(reportedUser, true);
                     await _userManager.SetLockoutEndDateAsync(reportedUser, DateTimeOffset.UtcNow.AddYears(100));
@@ -787,7 +792,12 @@ namespace Cocorra.BLL.Services.SupportService
 
                     // Clear FCM token after push is sent
                     reportedUser.FcmToken = null;
-                    await _userManager.UpdateAsync(reportedUser);
+                    reportedUser.VoiceVerificationPath = null;
+                    var banUpdateResult = await _userManager.UpdateAsync(reportedUser);
+                    if (banUpdateResult.Succeeded && !string.IsNullOrEmpty(voicePathToDelete))
+                    {
+                        await _uploadVoice.DeleteVoiceAsync(voicePathToDelete, reportedUser.Id, "ReportBan");
+                    }
                     await _userManager.UpdateSecurityStampAsync(reportedUser);
                     await _supportRepo.ReleaseActiveChatsForStaffAsync(reportedUser.Id.ToString());
 

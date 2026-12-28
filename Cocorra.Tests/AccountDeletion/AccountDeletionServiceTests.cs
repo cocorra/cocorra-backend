@@ -62,7 +62,7 @@ public sealed class AccountDeletionServiceTests : IDisposable
             "effects@cocorra.test", AccountDeletionService.AccountDeletedEmailSubject, It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
         Assert.Contains("effects", sentHtml);
         Assert.Contains("2026-11-28 12:00", sentHtml);
-        _h.UploadVoice.Verify(v => v.DeleteVoice("voices/effects.mp3"), Times.Once);
+        _h.UploadVoice.Verify(v => v.DeleteVoiceAsync("voices/effects.mp3", user.Id, "AccountDeletion"), Times.Once);
         _h.UploadImage.Verify(i => i.DeleteImage("profiles/effects.jpg"), Times.Once);
         _h.Terminator.Verify(t => t.TerminateAsync(user.Id, AccountDeletionService.SessionTerminationReason), Times.Once);
         _h.EventTracker.Verify(t => t.Track(EventTypes.AccountDeleted, user.Id, It.IsAny<object>()), Times.Once);
@@ -230,7 +230,7 @@ public sealed class AccountDeletionServiceTests : IDisposable
         Assert.Equal(UserStatus.Banned, row.Status);
         Assert.Equal(user.Email, row.Email);
         Assert.True(await _h.NewContext().FriendRequests.AnyAsync(f => f.SenderId == user.Id));
-        _h.UploadVoice.Verify(v => v.DeleteVoice(It.IsAny<string?>()), Times.Never);
+        _h.UploadVoice.Verify(v => v.DeleteVoiceAsync(It.IsAny<string?>(), It.IsAny<Guid?>(), It.IsAny<string>()), Times.Never);
         _h.UploadImage.Verify(i => i.DeleteImage(It.IsAny<string?>()), Times.Never);
         _h.EmailService.VerifyNoOtherCalls();
         _h.Terminator.VerifyNoOtherCalls();
@@ -294,7 +294,7 @@ public sealed class AccountDeletionServiceTests : IDisposable
     public async Task DeleteOwnAccount_AssetStorageAndEmailQueueFail_DeletionStillSucceeds()
     {
         var user = await _h.CreateUserAsync("storage");
-        _h.UploadVoice.Setup(v => v.DeleteVoice(It.IsAny<string?>())).Throws(new IOException("MinIO down"));
+        _h.UploadVoice.Setup(v => v.DeleteVoiceAsync(It.IsAny<string?>(), It.IsAny<Guid?>(), It.IsAny<string>())).ThrowsAsync(new IOException("MinIO down"));
         _h.UploadImage.Setup(i => i.DeleteImage(It.IsAny<string?>())).Throws(new IOException("MinIO down"));
         var fullQueue = new Mock<IEmailQueue>();
         fullQueue.Setup(q => q.TryEnqueue(It.IsAny<Func<IServiceProvider, CancellationToken, Task>>(), It.IsAny<string>())).Returns(false);

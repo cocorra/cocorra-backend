@@ -36,6 +36,7 @@ public class SupportModerationTests : IDisposable
     private readonly ServiceProvider _services;
     private readonly FakePrivateFileUrlIssuer _fileUrls = new();
     private readonly Mock<IUploadImage> _uploadImageMock = new();
+    private readonly Mock<IUploadVoice> _uploadVoiceMock = new();
     private readonly Mock<IRealTimeNotifier> _realTimeNotifierMock = new();
     private readonly Mock<IPushNotificationService> _pushServiceMock = new();
     private readonly Mock<IEventTracker> _eventTrackerMock = new();
@@ -98,6 +99,7 @@ public class SupportModerationTests : IDisposable
         var service = new SupportService(
             supportRepo,
             _uploadImageMock.Object,
+            _uploadVoiceMock.Object,
             userManager,
             notificationRepo,
             _realTimeNotifierMock.Object,
@@ -982,6 +984,7 @@ public class SupportModerationTests : IDisposable
             var service = new SupportService(
                 new SupportRepository(db),
                 _uploadImageMock.Object,
+                _uploadVoiceMock.Object,
                 scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>(),
                 new NotificationRepository(db),
                 _realTimeNotifierMock.Object,
