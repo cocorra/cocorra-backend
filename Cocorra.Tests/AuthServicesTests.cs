@@ -217,7 +217,7 @@ public class AuthServicesTests : IDisposable
 
         Assert.True(result.Succeeded);
         Assert.Contains("receive a password reset code shortly", result.Data);
-        _emailServiceMock.Verify(e => e.SendPasswordResetEmailAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        _emailServiceMock.Verify(e => e.SendPasswordResetEmailAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -240,6 +240,7 @@ public class AuthServicesTests : IDisposable
             "Karim",
             "reset@cocorra.com",
             It.Is<string>(code => !string.IsNullOrWhiteSpace(code)),
+            It.IsAny<string>(),
             It.IsAny<string>(),
             It.IsAny<CancellationToken>()
         ), Times.Once);

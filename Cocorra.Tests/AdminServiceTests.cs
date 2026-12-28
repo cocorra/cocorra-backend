@@ -122,9 +122,9 @@ public class AdminServiceTests : IDisposable
         Assert.Null(user.VoiceVerificationPath);
 
         _userManagerMock.Verify(m => m.UpdateSecurityStampAsync(user), Times.Never);
-        _uploadVoiceMock.Verify(u => u.DeleteVoice("voices/test.mp3"), Times.Once);
+        _uploadVoiceMock.Verify(u => u.DeleteVoiceAsync("voices/test.mp3", userId, "StatusChange:Active"), Times.Once);
         _notificationRepoMock.Verify(n => n.AddAsync(It.Is<Notification>(notif =>
-            notif.UserId == userId && notif.Title.Contains("Verified"))), Times.Once);
+            notif.UserId == userId && notif.Title.Contains("تم توثيق حسابك"))), Times.Once);
         _emailServiceMock.Verify(e => e.SendEmailAsync(
             "user@cocorra.com",
             It.Is<string>(s => s.Contains("Verified") || s.Contains("توثيق")),

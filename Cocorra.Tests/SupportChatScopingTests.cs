@@ -108,6 +108,7 @@ public class SupportChatScopingTests : IDisposable
         return new SupportService(
             repoOverride ?? new SupportRepository(db),
             new Mock<IUploadImage>().Object,
+            new Mock<IUploadVoice>().Object,
             userManager,
             new NotificationRepository(db),
             new Mock<IRealTimeNotifier>().Object,

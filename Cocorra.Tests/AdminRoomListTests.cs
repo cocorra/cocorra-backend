@@ -9,6 +9,7 @@ using Cocorra.DAL.Data;
 using Cocorra.DAL.DTOS.RoomDto;
 using Cocorra.DAL.Enums;
 using Cocorra.DAL.Models;
+using Cocorra.DAL.Repository.RoomCategoryRepository;
 using Cocorra.DAL.Repository.RoomRepository;
 using MediatR;
 using Microsoft.AspNetCore.Identity;
@@ -37,7 +38,7 @@ public class AdminRoomListTests : IDisposable
         _context.Database.EnsureCreated();
 
         var repo = new RoomRepository(_context);
-        _service = CreateService(repo);
+        _service = CreateService(repo, new RoomCategoryRepository(_context));
     }
 
     public void Dispose()
@@ -47,7 +48,7 @@ public class AdminRoomListTests : IDisposable
         GC.SuppressFinalize(this);
     }
 
-    private static RoomService CreateService(IRoomRepository roomRepository)
+    private static RoomService CreateService(IRoomRepository roomRepository, IRoomCategoryRepository roomCategoryRepository)
     {
         var configMock = new Mock<IConfiguration>();
         configMock.Setup(c => c["AppSettings:BaseUrl"]).Returns("https://api.test.com");
@@ -73,7 +74,8 @@ public class AdminRoomListTests : IDisposable
             new Mock<ILiveKitService>().Object,
             Options.Create(liveKitSettings),
             new Mock<IEventTracker>().Object,
-            new Mock<ILogger<RoomService>>().Object);
+            new Mock<ILogger<RoomService>>().Object,
+            roomCategoryRepo: roomCategoryRepository);
     }
 
     private static AdminRoomListQuery HistoryQuery(

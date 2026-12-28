@@ -15,6 +15,7 @@ namespace Cocorra.BLL.Services.AdminService
             Meta = response.Meta,
             Succeeded = response.Succeeded,
             Message = response.Message,
+            ErrorCode = response.ErrorCode,
             Errors = response.Errors,
             Data = response.Data,
             SessionRevoked = sessionRevoked

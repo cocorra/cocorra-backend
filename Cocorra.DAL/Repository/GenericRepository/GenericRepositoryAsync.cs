@@ -1,7 +1,6 @@
 using Cocorra.DAL.Data;
 using Cocorra.DAL.Models;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Cocorra.DAL.Repository.GenericRepository;
 
@@ -79,19 +78,36 @@ public class GenericRepositoryAsync<T> : IGenericRepositoryAsync<T> where T : Ba
         await _dbContext.SaveChangesAsync();
     }
 
-    public IDbContextTransaction BeginTransaction()
+    public async Task<TResult> ExecuteInTransactionAsync<TResult>(Func<Task<(bool Commit, TResult Result)>> work)
     {
-        return _dbContext.Database.BeginTransaction();
-    }
-
-    public void Commit()
-    {
-        _dbContext.Database.CommitTransaction();
-    }
-
-    public void RollBack()
-    {
-        _dbContext.Database.RollbackTransaction();
+        // EnableRetryOnFailure is on in production, and the retrying strategy refuses a
+        // user-initiated transaction unless the whole unit runs through it.
+        var strategy = _dbContext.Database.CreateExecutionStrategy();
+        return await strategy.ExecuteAsync(async () =>
+        {
+            await using var transaction = await _dbContext.Database.BeginTransactionAsync();
+            try
+            {
+                var (commit, result) = await work();
+                if (commit)
+                {
+                    await transaction.CommitAsync();
+                }
+                else
+                {
+                    await transaction.RollbackAsync();
+                    _dbContext.ChangeTracker.Clear();
+                }
+                return result;
+            }
+            catch
+            {
+                // Also covers a retry by the execution strategy: it must not start over
+                // with entities still tracked from the attempt that was rolled back.
+                _dbContext.ChangeTracker.Clear();
+                throw;
+            }
+        });
     }
 
     public virtual async Task UpdateRangeAsync(ICollection<T> entities)

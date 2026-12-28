@@ -20,6 +20,7 @@ using Cocorra.DAL.Data;
 using Cocorra.DAL.Enums;
 using Cocorra.DAL.Models;
 using Cocorra.DAL.Repository.AuditLogRepository;
+using Cocorra.DAL.Repository.RoomCategoryRepository;
 using Cocorra.DAL.Repository.RoomRepository;
 using Cocorra.DAL.Repository.UserRepository;
 using MediatR;
@@ -384,7 +385,8 @@ public sealed class PrivateRoomTestHost : IDisposable
             EventTrackerMock.Object,
             NullLogger<RoomService>.Instance,
             auditLog,
-            Options.Create(InviteSettings));
+            Options.Create(InviteSettings),
+            new RoomCategoryRepository(db));
     }
 
     internal RoomShareLinkService CreateShareLinkServiceInScope(IServiceScope scope, IRoomRepository? repoOverride = null)
@@ -398,6 +400,7 @@ public sealed class PrivateRoomTestHost : IDisposable
 
         return new RoomShareLinkService(
             repoOverride ?? new RoomRepository(db),
+            new RoomCategoryRepository(db),
             userManager,
             auditLog,
             Options.Create(InviteSettings),
@@ -467,7 +470,7 @@ public sealed class PrivateRoomTestHost : IDisposable
     {
         await using var scope = CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        return await action(new RoomCreationSuggestionService(new RoomRepository(db)));
+        return await action(new RoomCreationSuggestionService(new RoomRepository(db), new RoomCategoryRepository(db)));
     }
 
     public async Task<TResult> WithStaffActivityServiceAsync<TResult>(Func<StaffActivityService, Task<TResult>> action)

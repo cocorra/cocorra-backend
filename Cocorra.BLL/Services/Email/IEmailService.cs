@@ -13,11 +13,11 @@ namespace Cocorra.BLL.Services.Email
         /// <summary>
         /// Sends an OTP verification email using the branded Cocorra template.
         /// </summary>
-        Task SendOtpEmailAsync(string to, string userName, string email, string otpCode, string logoUrl, CancellationToken cancellationToken = default);
+        Task SendOtpEmailAsync(string to, string userName, string email, string otpCode, string logoUrl, string language, CancellationToken cancellationToken = default);
 
         /// <summary>
         /// Sends a password-reset OTP email using the branded Cocorra template.
         /// </summary>
-        Task SendPasswordResetEmailAsync(string to, string userName, string email, string otpCode, string logoUrl, CancellationToken cancellationToken = default);
+        Task SendPasswordResetEmailAsync(string to, string userName, string email, string otpCode, string logoUrl, string language, CancellationToken cancellationToken = default);
     }
 }

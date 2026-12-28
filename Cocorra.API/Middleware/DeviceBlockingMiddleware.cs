@@ -4,6 +4,7 @@ using System.Linq;
 using System.Net;
 using System.Threading.Tasks;
 using Cocorra.API.Extensions;
+using Cocorra.BLL.Base;
 using Cocorra.BLL.Services.BlockedDevicesService;
 
 namespace Cocorra.API.Middleware
@@ -27,7 +28,8 @@ namespace Cocorra.API.Middleware
                     var errorResponse = new
                     {
                         StatusCode = context.Response.StatusCode,
-                        Message = "This device has been permanently blocked from accessing the system."
+                        Message = "This device has been permanently blocked from accessing the system.",
+                        ErrorCode = ErrorCodes.DeviceBlocked
                     };
 
                     await context.Response.WriteAsJsonAsync(errorResponse);

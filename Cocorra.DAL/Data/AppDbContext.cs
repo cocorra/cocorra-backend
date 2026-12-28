@@ -1,8 +1,10 @@
+using Cocorra.DAL.AppMetaData;
 using Cocorra.DAL.Models;
 using Cocorra.DAL.Models.Analytics;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace Cocorra.DAL.Data
 {
@@ -13,6 +15,7 @@ namespace Cocorra.DAL.Data
         }
 
         public DbSet<Room> Rooms { get; set; }
+        public DbSet<RoomCategoryDefinition> RoomCategories { get; set; }
         public DbSet<RoomParticipant> RoomParticipants { get; set; }
         public DbSet<RoomTopicRequest> RoomTopicRequests { get; set; }
         public DbSet<TopicVote> TopicVotes { get; set; }
@@ -180,6 +183,33 @@ namespace Cocorra.DAL.Data
                 .IsUnique()
                 .HasFilter("[InviteToken] IS NOT NULL")
                 .HasDatabaseName("IX_Rooms_InviteToken");
+
+            builder.Entity<RoomCategoryDefinition>(e =>
+            {
+                e.ToTable("RoomCategories");
+                e.HasKey(c => c.Id);
+                e.Property(c => c.NameAr).HasMaxLength(RoomCategoryRules.MaxNameLength).IsRequired();
+                e.Property(c => c.NameEn).HasMaxLength(RoomCategoryRules.MaxNameLength).IsRequired();
+                e.Property(c => c.NormalizedNameAr).HasMaxLength(RoomCategoryRules.MaxNameLength).IsRequired();
+                e.Property(c => c.NormalizedNameEn).HasMaxLength(RoomCategoryRules.MaxNameLength).IsRequired();
+                e.HasIndex(c => c.NormalizedNameAr)
+                 .IsUnique()
+                 .HasDatabaseName("UX_RoomCategories_NormalizedNameAr");
+                e.HasIndex(c => c.NormalizedNameEn)
+                 .IsUnique()
+                 .HasDatabaseName("UX_RoomCategories_NormalizedNameEn");
+                e.HasData(RoomCategoryRules.CreateSeedData());
+            });
+
+            builder.Entity<Room>()
+                .HasOne<RoomCategoryDefinition>()
+                .WithMany()
+                .HasForeignKey(r => r.CategoryId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            builder.Entity<Room>()
+                .HasIndex(r => r.CategoryId)
+                .HasDatabaseName("IX_Rooms_CategoryId");
 
             // ============================================================
             // 5. Reports (Prevent cascade cycle on Reporter)
@@ -351,6 +381,15 @@ namespace Cocorra.DAL.Data
             builder.Entity<ApplicationUser>()
                 .HasIndex(u => u.CreatedAt)
                 .HasDatabaseName("IX_Users_CreatedAt");
+
+            var preferredLanguage = builder.Entity<ApplicationUser>()
+                .Property(u => u.PreferredLanguage)
+                .HasDefaultValue(SupportedLanguages.Default)
+                .ValueGeneratedNever();
+
+            // UserManager.UpdateAsync marks every column modified, so a concurrent profile or token
+            // update would write a stale language back; Ignore ensures only ExecuteUpdate changes it.
+            preferredLanguage.Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Ignore);
 
             // Report insights: filter by report creation date
             builder.Entity<Report>()

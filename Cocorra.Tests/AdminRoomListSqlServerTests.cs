@@ -15,6 +15,7 @@ using Cocorra.DAL.Data;
 using Cocorra.DAL.DTOS.RoomDto;
 using Cocorra.DAL.Enums;
 using Cocorra.DAL.Models;
+using Cocorra.DAL.Repository.RoomCategoryRepository;
 using Cocorra.DAL.Repository.RoomRepository;
 using Cocorra.Tests.Helpers;
 using MediatR;
@@ -564,7 +565,8 @@ public sealed class AdminRoomListSqlServerTests : IClassFixture<AdminRoomListSql
             new Mock<ILiveKitService>().Object,
             Options.Create(liveKitSettings),
             new Mock<IEventTracker>().Object,
-            new Mock<ILogger<RoomService>>().Object);
+            new Mock<ILogger<RoomService>>().Object,
+            roomCategoryRepo: new RoomCategoryRepository(context));
     }
 
     private static AdminRoomListQuery HistoryQuery(

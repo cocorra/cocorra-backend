@@ -56,38 +56,6 @@ namespace Cocorra.DAL.Repository.RoomInviteRepository
             }
         }
 
-        public async Task<T> ExecuteInTransactionAsync<T>(Func<Task<(bool Commit, T Result)>> work)
-        {
-            // EnableRetryOnFailure is on in production, and the retrying strategy refuses a
-            // user-initiated transaction unless the whole unit runs through it.
-            var strategy = _dbContext.Database.CreateExecutionStrategy();
-            return await strategy.ExecuteAsync(async () =>
-            {
-                await using var transaction = await _dbContext.Database.BeginTransactionAsync();
-                try
-                {
-                    var (commit, result) = await work();
-                    if (commit)
-                    {
-                        await transaction.CommitAsync();
-                    }
-                    else
-                    {
-                        await transaction.RollbackAsync();
-                        _dbContext.ChangeTracker.Clear();
-                    }
-                    return result;
-                }
-                catch
-                {
-                    // Also covers a retry by the execution strategy: it must not start over
-                    // with entities still tracked from the attempt that was rolled back.
-                    _dbContext.ChangeTracker.Clear();
-                    throw;
-                }
-            });
-        }
-
         public async Task<bool> TryConsumeAsync(Guid inviteId, Guid userId, DateTime nowUtc)
         {
             // A single conditional UPDATE: the row lock it takes is held until the surrounding

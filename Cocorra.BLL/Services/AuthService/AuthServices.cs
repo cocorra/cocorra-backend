@@ -24,6 +24,7 @@ using System.Security.Cryptography;
 using Cocorra.BLL.Services.EventTracking;
 using Cocorra.BLL.Services.BlockedDevicesService;
 using Cocorra.BLL.Services.OTPService;
+using Cocorra.BLL.Services.ProfileService;
 using Microsoft.Extensions.Logging;
 
 namespace Cocorra.BLL.Services.AuthServices
@@ -85,7 +86,18 @@ namespace Cocorra.BLL.Services.AuthServices
             // Model validation already enforces this on the HTTP path; checked again here so no
             // caller can create an under-18 account, and before any voice/photo upload happens.
             if (dto.Age < AgePolicy.MinimumAge || dto.Age > AgePolicy.MaximumAge)
-                return BadRequest<object>(AgePolicy.RangeErrorMessage);
+                return BadRequest<object>(AgePolicy.RangeErrorMessage).WithErrorCode(ErrorCodes.AgeNotAllowed);
+
+            string preferredLanguage;
+            if (string.IsNullOrWhiteSpace(dto.PreferredLanguage))
+            {
+                preferredLanguage = SupportedLanguages.Default;
+            }
+            else if (!SupportedLanguages.TryNormalize(dto.PreferredLanguage, out preferredLanguage))
+            {
+                return BadRequest<object>(LanguagePreferenceService.UnsupportedLanguageMessage)
+                    .WithErrorCode(ErrorCodes.UnsupportedLanguage);
+            }
 
             var strategy = _context.Database.CreateExecutionStrategy();
             return await strategy.ExecuteAsync(async () =>
@@ -98,17 +110,17 @@ namespace Cocorra.BLL.Services.AuthServices
                 {
                     var existingUser = await _userManager.FindByEmailAsync(dto.Email!);
                     if (existingUser is not null)
-                        return BadRequest<object>("Email is already registered");
+                        return BadRequest<object>("Email is already registered").WithErrorCode(ErrorCodes.EmailAlreadyRegistered);
 
                     var voicePath = await _uploadVoice.SaveVoice(dto.VoiceVerification!);
                     if (voicePath.StartsWith("Error"))
-                        return BadRequest<object>(voicePath);
+                        return BadRequest<object>(voicePath).WithErrorCode(UploadErrorCodes.FromUploadResult(voicePath));
                     voicePathToDelete = voicePath;
                     var profilePicturePath = await _uploadImage.SaveImageAsync(dto.ProfilePicture!);
                     if (profilePicturePath.StartsWith("Error"))
                     {
-                        _uploadVoice.DeleteVoice(voicePathToDelete);
-                        return BadRequest<object>(profilePicturePath);
+                        await _uploadVoice.DeleteVoiceAsync(voicePathToDelete, null, "RegistrationRollback");
+                        return BadRequest<object>(profilePicturePath).WithErrorCode(UploadErrorCodes.FromUploadResult(profilePicturePath));
                     }
                     profilePicturePathToDelete = profilePicturePath;
                     var user = new ApplicationUser
@@ -122,15 +134,18 @@ namespace Cocorra.BLL.Services.AuthServices
                         VoiceVerificationPath = voicePath,
                         EmailConfirmed = false,
                         CreatedAt = DateTime.UtcNow,
-                        ProfilePicturePath = profilePicturePath
+                        ProfilePicturePath = profilePicturePath,
+                        PreferredLanguage = preferredLanguage
                     };
 
                     var result = await _userManager.CreateAsync(user, dto.Password!);
                     if (!result.Succeeded)
                     {
-                        _uploadVoice.DeleteVoice(voicePathToDelete);
+                        await _uploadVoice.DeleteVoiceAsync(voicePathToDelete, null, "RegistrationRollback");
                         var errors = string.Join(", ", result.Errors.Select(e => e.Description));
-                        return BadRequest<object>($"Registration failed: {errors}");
+                        var failure = BadRequest<object>($"Registration failed: {errors}");
+                        var errorCode = ResolveRegistrationIdentityErrorCode(result.Errors);
+                        return errorCode != null ? failure.WithErrorCode(errorCode) : failure;
                     }
 
                     if (!await _roleManager.RoleExistsAsync("User"))
@@ -167,7 +182,7 @@ namespace Cocorra.BLL.Services.AuthServices
                     // via ResendOtp.
                     var fullImagePath = EmailTemplates.ResolveLogoUrl(_configuration["EmailSettings:LogoUrl"]);
                     _otpAttemptLimiter.TryBeginSend(user.Email!, OtpPurposes.EmailConfirmation);
-                    if (!_emailQueue.TryEnqueueOtpEmail(user.Id, OtpPurposes.EmailConfirmation, user.Email!, user.FirstName, fullImagePath))
+                    if (!_emailQueue.TryEnqueueOtpEmail(user.Id, OtpPurposes.EmailConfirmation, user.Email!, user.FirstName, fullImagePath, user.PreferredLanguage))
                     {
                         _logger?.LogError("Email queue full; verification email for user {UserId} was not sent", user.Id);
                     }
@@ -176,8 +191,16 @@ namespace Cocorra.BLL.Services.AuthServices
                 }
                 catch (Exception ex)
                 {
-                    await transaction.RollbackAsync();
-                    _uploadVoice.DeleteVoice(voicePathToDelete);
+                    try
+                    {
+                        await transaction.RollbackAsync();
+                    }
+                    catch (Exception rollbackEx)
+                    {
+                        _logger?.LogError(rollbackEx, "Failed to roll back registration transaction");
+                    }
+
+                    await _uploadVoice.DeleteVoiceAsync(voicePathToDelete, null, "RegistrationRollback");
                     _uploadImage.DeleteImage(profilePicturePathToDelete);
                     _logger?.LogError(ex, "Registration failed");
                     return BadRequest<object>("Registration failed. Please try again.");
@@ -191,19 +214,20 @@ namespace Cocorra.BLL.Services.AuthServices
             if (user == null || user.Status == UserStatus.Deleted)
             {
                 DummyPasswordCheck.Run(_userManager.PasswordHasher, dto.Password);
-                return BadRequest<object>("Invalid Email or Password");
+                return BadRequest<object>("Invalid Email or Password").WithErrorCode(ErrorCodes.InvalidCredentials);
             }
 
             if (!await _userManager.CheckPasswordAsync(user, dto.Password!))
             {
-                return BadRequest<object>("Invalid Email or Password");
+                return BadRequest<object>("Invalid Email or Password").WithErrorCode(ErrorCodes.InvalidCredentials);
             }
 
             // SECURITY: Check lockout only AFTER the password is verified. Checking it first
             // would tell anyone who knows just the email that the account exists and is banned.
             if (await _userManager.IsLockedOutAsync(user))
             {
-                return Forbidden<object>("Account is locked or banned.", new { lockoutEnd = user.LockoutEnd });
+                return Forbidden<object>("Account is locked or banned.", new { lockoutEnd = user.LockoutEnd })
+                    .WithErrorCode(LockoutErrorCodeFor(user));
             }
 
             // Clear any accumulated failed access attempts on successful login.
@@ -211,7 +235,7 @@ namespace Cocorra.BLL.Services.AuthServices
 
             if (!user.EmailConfirmed)
             {
-                return BadRequest<object>("Please confirm your email before logging in.");
+                return BadRequest<object>("Please confirm your email before logging in.").WithErrorCode(ErrorCodes.EmailNotConfirmed);
             }
             switch (user.Status)
             {
@@ -245,13 +269,15 @@ namespace Cocorra.BLL.Services.AuthServices
                     };
                     return Success<object>(restrictedAuth, meta: new { userStatus = user.Status.ToString() });
                 case UserStatus.Rejected:
-                    return BadRequest<object>(new { userStatus = user.Status.ToString() }, "Your account has been rejected.");
+                    return BadRequest<object>(new { userStatus = user.Status.ToString() }, "Your account has been rejected.")
+                        .WithErrorCode(ErrorCodes.AccountRejected);
                 case UserStatus.Banned:
-                    return BadRequest<object>(new { userStatus = user.Status.ToString() }, "Your account has been banned.");
+                    return BadRequest<object>(new { userStatus = user.Status.ToString() }, "Your account has been banned.")
+                        .WithErrorCode(ErrorCodes.AccountBanned);
                 case UserStatus.Active:
                     break;
                 default:
-                    return BadRequest<object>("Invalid user status.");
+                    return BadRequest<object>("Invalid user status.").WithErrorCode(ErrorCodes.AccountNotActive);
             }
 
             var (jwtToken, roles) = await GenerateJwtToken(user);
@@ -310,7 +336,7 @@ namespace Cocorra.BLL.Services.AuthServices
 
             // Issued and sent in the background, not awaited: doing that work only for real
             // accounts would let the response time reveal which emails are registered.
-            if (!_emailQueue.TryEnqueueOtpEmail(user.Id, OtpPurposes.PasswordReset, user.Email!, user.FirstName, fullImagePath))
+            if (!_emailQueue.TryEnqueueOtpEmail(user.Id, OtpPurposes.PasswordReset, user.Email!, user.FirstName, fullImagePath, user.PreferredLanguage))
             {
                 _logger?.LogError("Email queue full; password reset email for user {UserId} was not sent", user.Id);
             }
@@ -414,12 +440,12 @@ namespace Cocorra.BLL.Services.AuthServices
             // password rules do not depend on the account, so this reveals nothing about it.
             var passwordErrors = await ValidateNewPasswordAsync(dto.NewPassword);
             if (passwordErrors != null)
-                return BadRequest<string>($"Password reset failed: {passwordErrors}");
+                return BadRequest<string>($"Password reset failed: {passwordErrors}").WithErrorCode(ErrorCodes.PasswordRejected);
 
             // Reserve the attempt atomically BEFORE verifying, so concurrent bursts cannot
             // all pass the check before any failure is recorded.
             if (!_otpAttemptLimiter.TryRegisterAttempt(dto.Email, OtpPurposes.PasswordReset))
-                return TooManyRequests<string>("Too many failed attempts. Please try again later.");
+                return TooManyRequests<string>("Too many failed attempts. Please try again later.").WithErrorCode(ErrorCodes.TooManyOtpAttempts);
 
             var user = await _userManager.FindByEmailAsync(dto.Email);
 
@@ -428,7 +454,7 @@ namespace Cocorra.BLL.Services.AuthServices
             // cases cost the same database round trip.
             var isValidOtp = await _otpCodes.TryConsumeAsync(user?.Id ?? Guid.Empty, OtpPurposes.PasswordReset, dto.OtpCode);
             if (user == null || !isValidOtp)
-                return BadRequest<string>("Invalid or expired OTP code.");
+                return BadRequest<string>("Invalid or expired OTP code.").WithErrorCode(ErrorCodes.InvalidOtp);
 
             _otpAttemptLimiter.Reset(dto.Email, OtpPurposes.PasswordReset);
 
@@ -438,7 +464,10 @@ namespace Cocorra.BLL.Services.AuthServices
             if (!result.Succeeded)
             {
                 var errors = string.Join(", ", result.Errors.Select(e => e.Description));
-                return BadRequest<string>($"Password reset failed: {errors}");
+                var failure = BadRequest<string>($"Password reset failed: {errors}");
+                return AllErrorsArePasswordRules(result.Errors)
+                    ? failure.WithErrorCode(ErrorCodes.PasswordRejected)
+                    : failure;
             }
 
             await RevokeSessionsAsync(user);
@@ -451,20 +480,25 @@ namespace Cocorra.BLL.Services.AuthServices
             if (user == null) return BadRequest<string>("User not found.");
 
             if (user.Status != UserStatus.ReRecord)
-                return BadRequest<string>("You can only re-record your voice when your status is 'ReRecord'.");
-
-            _uploadVoice.DeleteVoice(user.VoiceVerificationPath);
+                return BadRequest<string>("You can only re-record your voice when your status is 'ReRecord'.")
+                    .WithErrorCode(ErrorCodes.ReRecordNotAllowed);
 
             var newVoicePath = await _uploadVoice.SaveVoice(voiceFile);
             if (newVoicePath.StartsWith("Error"))
-                return BadRequest<string>(newVoicePath);
+                return BadRequest<string>(newVoicePath).WithErrorCode(UploadErrorCodes.FromUploadResult(newVoicePath));
 
+            var replacedVoicePath = user.VoiceVerificationPath;
             user.VoiceVerificationPath = newVoicePath;
             user.Status = UserStatus.Pending;
 
             var result = await _userManager.UpdateAsync(user);
             if (!result.Succeeded)
+            {
+                await _uploadVoice.DeleteVoiceAsync(newVoicePath, user.Id, "ReRecordUpdateFailed");
                 return BadRequest<string>("Failed to update voice verification.");
+            }
+
+            await _uploadVoice.DeleteVoiceAsync(replacedVoicePath, user.Id, "ReRecordUpload");
 
             _eventTracker.Track(EventTypes.VoiceVerificationSubmitted, user.Id);
 
@@ -480,7 +514,14 @@ namespace Cocorra.BLL.Services.AuthServices
             if (!result.Succeeded)
             {
                 var errors = string.Join(", ", result.Errors.Select(e => e.Description));
-                return BadRequest<string>($"Password update failed: {errors}");
+                var failure = BadRequest<string>($"Password update failed: {errors}");
+                if (result.Errors.Any(e =>
+                        string.Equals(e.Code, nameof(IdentityErrorDescriber.PasswordMismatch), StringComparison.OrdinalIgnoreCase)))
+                    return failure.WithErrorCode(ErrorCodes.InvalidCredentials);
+
+                return AllErrorsArePasswordRules(result.Errors)
+                    ? failure.WithErrorCode(ErrorCodes.PasswordRejected)
+                    : failure;
             }
 
             await RevokeSessionsAsync(user);
@@ -517,7 +558,7 @@ namespace Cocorra.BLL.Services.AuthServices
 
             if (user == null || user.Status == UserStatus.Deleted || user.RefreshTokenExpiryTime <= DateTime.UtcNow)
             {
-                return BadRequest<AuthModel>("Invalid or expired refresh token.");
+                return BadRequest<AuthModel>("Invalid or expired refresh token.").WithErrorCode(ErrorCodes.InvalidRefreshToken);
             }
 
             // SECURITY: Prevent banned/locked-out users from silently refreshing tokens.
@@ -526,7 +567,8 @@ namespace Cocorra.BLL.Services.AuthServices
                 // Invalidate the compromised refresh token.
                 user.RefreshToken = null;
                 await _userManager.UpdateAsync(user);
-                return Forbidden<AuthModel>("Account is locked or banned.", new { lockoutEnd = user.LockoutEnd });
+                return Forbidden<AuthModel>("Account is locked or banned.", new { lockoutEnd = user.LockoutEnd })
+                    .WithErrorCode(LockoutErrorCodeFor(user));
             }
 
             var (newAccessToken, roles) = await GenerateJwtToken(user);
@@ -567,6 +609,38 @@ namespace Cocorra.BLL.Services.AuthServices
             await _userManager.UpdateAsync(user);
 
             return Success<string>("Token revoked successfully.");
+        }
+
+        private static string LockoutErrorCodeFor(ApplicationUser user) => user.Status switch
+        {
+            UserStatus.Banned => ErrorCodes.AccountBanned,
+            UserStatus.Rejected => ErrorCodes.AccountRejected,
+            _ => ErrorCodes.AccountLocked
+        };
+
+        private static string? ResolveRegistrationIdentityErrorCode(IEnumerable<IdentityError> errors)
+        {
+            var errorList = errors.ToList();
+            if (errorList.Count == 0)
+                return null;
+
+            if (errorList.Any(e =>
+                    string.Equals(e.Code, nameof(IdentityErrorDescriber.DuplicateEmail), StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(e.Code, nameof(IdentityErrorDescriber.DuplicateUserName), StringComparison.OrdinalIgnoreCase)))
+                return ErrorCodes.EmailAlreadyRegistered;
+
+            if (AllErrorsArePasswordRules(errorList))
+                return ErrorCodes.PasswordRejected;
+
+            return null;
+        }
+
+        private static bool AllErrorsArePasswordRules(IEnumerable<IdentityError> errors)
+        {
+            var errorList = errors as ICollection<IdentityError> ?? errors.ToList();
+            return errorList.Count > 0 && errorList.All(e =>
+                !string.IsNullOrEmpty(e.Code)
+                && e.Code.StartsWith("Password", StringComparison.OrdinalIgnoreCase));
         }
     }
 }

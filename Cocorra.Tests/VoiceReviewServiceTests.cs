@@ -769,7 +769,7 @@ public class VoiceReviewServiceTests : IDisposable
         Assert.False(result.Succeeded);
         Assert.Equal(HttpStatusCode.Conflict, result.StatusCode);
         Assert.Null(result.RevokedUserId);
-        uploadVoiceMock.Verify(v => v.DeleteVoice(It.IsAny<string?>()), Times.Never);
+        uploadVoiceMock.Verify(v => v.DeleteVoiceAsync(It.IsAny<string?>(), It.IsAny<Guid?>(), It.IsAny<string>()), Times.Never);
         auditLogMock.Verify(a => a.RecordAsync(It.IsAny<AuditEntry>()), Times.Never);
     }
 }

@@ -23,5 +23,8 @@ namespace Cocorra.DAL.Repository.UserRepository
             int pageSize, AccountFilters? filters = null, bool allowEmail = false);
 
         Task<Dictionary<Guid, UserIdentitySummary>> GetUserIdentitiesByIdsAsync(IEnumerable<Guid> userIds);
+
+        Task<string?> GetPreferredLanguageAsync(Guid userId);
+        Task<bool> SetPreferredLanguageAsync(Guid userId, string language);
     }
 }

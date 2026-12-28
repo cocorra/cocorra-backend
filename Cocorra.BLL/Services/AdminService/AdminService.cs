@@ -27,8 +27,6 @@ namespace Cocorra.BLL.Services.AdminService
 {
     public class AdminService : ResponseHandler, IAdminService
     {
-        private const string ReRecordTitle = "إعادة تسجيل صوتي 🎙️";
-        private const string ReRecordBody = "نعتذر منك، نحتاج منك إعادة تسجيل المقطع الصوتي الخاص بك بوضوح أكبر.";
         private const int MaxBulkStatusBatch = 200;
         private const string UserNotFoundMessage = "User not found";
         private const string AccountDeletedMessage = "User account has already been deleted.";
@@ -211,7 +209,7 @@ namespace Cocorra.BLL.Services.AdminService
 
             if (!string.IsNullOrEmpty(voicePathToDelete))
             {
-                _uploadVoice.DeleteVoice(voicePathToDelete);
+                await _uploadVoice.DeleteVoiceAsync(voicePathToDelete, user.Id, $"StatusChange:{newStatus}");
             }
 
             // Rotate security stamp for privileged accounts, terminal bans/rejections, and
@@ -230,7 +228,7 @@ namespace Cocorra.BLL.Services.AdminService
             }
 
             TrackStatusTransitionEvents(user.Id, oldStatus, newStatus, actorUserId, isBulk);
-            await PersistStatusNotificationAsync(user.Id, newStatus);
+            await PersistStatusNotificationAsync(user, newStatus);
             await TrySendVerificationEmailAsync(user, newStatus);
             await DispatchStatusPushAndCleanupFcmAsync(user, newStatus, banLockoutEnd);
 
@@ -324,42 +322,15 @@ namespace Cocorra.BLL.Services.AdminService
             }
         }
 
-        private async Task PersistStatusNotificationAsync(Guid userId, UserStatus newStatus)
+        private async Task PersistStatusNotificationAsync(ApplicationUser user, UserStatus newStatus)
         {
+            var lang = user.PreferredLanguage;
             Notification? notification = newStatus switch
             {
-                UserStatus.Active => new Notification
-                {
-                    UserId = userId,
-                    Title = "Account Verified ✅",
-                    Message = "Your voice verification has been approved. You now have full access to Cocorra.",
-                    Type = NotificationType.System,
-                    IsRead = false
-                },
-                UserStatus.Banned => new Notification
-                {
-                    UserId = userId,
-                    Title = "Account Suspended",
-                    Message = "Your account has been permanently suspended for violating community guidelines.",
-                    Type = NotificationType.AdminWarning,
-                    IsRead = false
-                },
-                UserStatus.Rejected => new Notification
-                {
-                    UserId = userId,
-                    Title = "Verification Rejected",
-                    Message = "Your voice verification has been rejected. Please contact support for more information.",
-                    Type = NotificationType.System,
-                    IsRead = false
-                },
-                UserStatus.ReRecord => new Notification
-                {
-                    UserId = userId,
-                    Title = ReRecordTitle,
-                    Message = ReRecordBody,
-                    Type = NotificationType.System,
-                    IsRead = false
-                },
+                UserStatus.Active => BuildStatusNotification(user.Id, NotificationTexts.AccountActivated(lang), NotificationType.System),
+                UserStatus.Banned => BuildStatusNotification(user.Id, NotificationTexts.AccountSuspended(lang), NotificationType.AdminWarning),
+                UserStatus.Rejected => BuildStatusNotification(user.Id, NotificationTexts.VerificationRejected(lang), NotificationType.System),
+                UserStatus.ReRecord => BuildStatusNotification(user.Id, NotificationTexts.ReRecord(lang), NotificationType.System),
                 _ => null
             };
 
@@ -368,6 +339,15 @@ namespace Cocorra.BLL.Services.AdminService
                 await _notificationRepo.AddAsync(notification);
             }
         }
+
+        private static Notification BuildStatusNotification(Guid userId, NotificationText text, NotificationType type) => new()
+        {
+            UserId = userId,
+            Title = text.Title,
+            Message = text.Body,
+            Type = type,
+            IsRead = false
+        };
 
         private async Task TrySendVerificationEmailAsync(ApplicationUser user, UserStatus newStatus)
         {
@@ -388,13 +368,15 @@ namespace Cocorra.BLL.Services.AdminService
         {
             if (!string.IsNullOrEmpty(user.FcmToken))
             {
+                var lang = user.PreferredLanguage;
                 switch (newStatus)
                 {
                     case UserStatus.Active:
+                        var activatedPush = NotificationTexts.AccountActivatedPush(lang);
                         await _pushService.SendPushNotificationAsync(
                             user.FcmToken,
-                            "Account Verified ✅",
-                            "Your account is now fully active.",
+                            activatedPush.Title,
+                            activatedPush.Body,
                             new Dictionary<string, string> { { "type", "account_activated" } });
                         break;
 
@@ -414,8 +396,9 @@ namespace Cocorra.BLL.Services.AdminService
                         break;
 
                     case UserStatus.ReRecord:
+                        var reRecordPush = NotificationTexts.ReRecord(lang);
                         await _pushService.SendPushNotificationAsync(
-                            user.FcmToken, ReRecordTitle, ReRecordBody,
+                            user.FcmToken, reRecordPush.Title, reRecordPush.Body,
                             new Dictionary<string, string> { { "type", "reRecord" } });
                         break;
                 }
@@ -493,28 +476,29 @@ namespace Cocorra.BLL.Services.AdminService
             if (string.IsNullOrEmpty(user.Email)) return;
 
             var firstName = user.FirstName ?? string.Empty;
+            var language = user.PreferredLanguage;
 
             switch (newStatus)
             {
                 case UserStatus.Pending:
                     await _emailService.SendEmailAsync(
                         user.Email,
-                        "كوكورا — تم استلام العينة الصوتية للتحقق",
-                        EmailTemplates.VerificationPending(firstName, _emailLogoUrl));
+                        EmailSubjects.VerificationPending(language),
+                        EmailTemplates.VerificationPending(firstName, _emailLogoUrl, language));
                     break;
 
                 case UserStatus.Active:
                     await _emailService.SendEmailAsync(
                         user.Email,
-                        "كوكورا — أهلاً بك! تم توثيق حسابك بنجاح (Verified) ✅",
-                        EmailTemplates.AccountVerified(firstName, _emailLogoUrl));
+                        EmailSubjects.AccountVerified(language),
+                        EmailTemplates.AccountVerified(firstName, _emailLogoUrl, language));
                     break;
 
                 case UserStatus.ReRecord:
                     await _emailService.SendEmailAsync(
                         user.Email,
-                        "كوكورا — مطلوب إعادة تسجيل العينة الصوتية",
-                        EmailTemplates.ReRecordRequired(firstName, _emailLogoUrl));
+                        EmailSubjects.ReRecordRequired(language),
+                        EmailTemplates.ReRecordRequired(firstName, _emailLogoUrl, language));
                     break;
 
                 default:
@@ -657,6 +641,7 @@ namespace Cocorra.BLL.Services.AdminService
                 return BadRequest<BlockDeviceAndEmailResultDto>("Cannot perform actions on an Admin account.");
 
             var oldStatus = user.Status;
+            var voicePathToDelete = user.VoiceVerificationPath;
 
             user.Status = UserStatus.Banned;
             await _userManager.SetLockoutEnabledAsync(user, true);
@@ -664,8 +649,13 @@ namespace Cocorra.BLL.Services.AdminService
             user.RefreshToken = null;
             user.RefreshTokenExpiryTime = DateTime.UtcNow;
             user.FcmToken = null;
+            user.VoiceVerificationPath = null;
 
-            await _userManager.UpdateAsync(user);
+            var updateResult = await _userManager.UpdateAsync(user);
+            if (updateResult.Succeeded && !string.IsNullOrEmpty(voicePathToDelete))
+            {
+                await _uploadVoice.DeleteVoiceAsync(voicePathToDelete, user.Id, "DeviceBlock");
+            }
             await _userManager.UpdateSecurityStampAsync(user);
             await ReleaseActiveSupportChatsAsync(user.Id);
 

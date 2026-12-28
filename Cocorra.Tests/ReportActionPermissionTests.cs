@@ -47,6 +47,7 @@ public class ReportActionPermissionTests : IDisposable
     private readonly ServiceProvider _services;
     private readonly FakePrivateFileUrlIssuer _fileUrls = new();
     private readonly Mock<IUploadImage> _uploadImageMock = new();
+    private readonly Mock<IUploadVoice> _uploadVoiceMock = new();
     private readonly Mock<IRealTimeNotifier> _realTimeNotifierMock = new();
     private readonly Mock<IPushNotificationService> _pushServiceMock = new();
     private readonly Mock<IEventTracker> _eventTrackerMock = new();
@@ -122,6 +123,7 @@ public class ReportActionPermissionTests : IDisposable
         var service = new SupportService(
             supportRepo,
             _uploadImageMock.Object,
+            _uploadVoiceMock.Object,
             userManager,
             notificationRepo,
             _realTimeNotifierMock.Object,

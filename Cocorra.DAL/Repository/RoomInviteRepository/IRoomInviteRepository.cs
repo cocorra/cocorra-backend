@@ -22,16 +22,9 @@ namespace Cocorra.DAL.Repository.RoomInviteRepository
         Task<RoomInvite> AddWithUniqueCodeAsync(RoomInvite invite, Func<string> generateCode);
 
         /// <summary>
-        /// Runs <paramref name="work"/> inside a database transaction under the context's
-        /// execution strategy, committing only when it returns Commit = true. On rollback the
-        /// change tracker is cleared so nothing the work loaded outlives the undone writes.
-        /// </summary>
-        Task<T> ExecuteInTransactionAsync<T>(Func<Task<(bool Commit, T Result)>> work);
-
-        /// <summary>
         /// Atomically flips the invite Active→Used for <paramref name="userId"/>, provided it is
         /// still Active and unexpired. False means someone else got there first (or it expired).
-        /// Call inside <see cref="ExecuteInTransactionAsync{T}"/> so the row lock is held
+        /// Call inside <see cref="IGenericRepositoryAsync{T}.ExecuteInTransactionAsync{TResult}"/> so the row lock is held
         /// until the join that justifies the consumption has been saved.
         /// </summary>
         Task<bool> TryConsumeAsync(Guid inviteId, Guid userId, DateTime nowUtc);

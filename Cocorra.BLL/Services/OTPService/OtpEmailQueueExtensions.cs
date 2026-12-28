@@ -12,7 +12,7 @@ namespace Cocorra.BLL.Services.OTPService
         /// the account exists. Returns false if the queue is full.
         /// </summary>
         public static bool TryEnqueueOtpEmail(
-            this IEmailQueue queue, Guid userId, string purpose, string to, string firstName, string logoUrl)
+            this IEmailQueue queue, Guid userId, string purpose, string to, string firstName, string logoUrl, string language)
         {
             var isReset = purpose == OtpPurposes.PasswordReset;
             return queue.TryEnqueue(async (services, ct) =>
@@ -20,9 +20,9 @@ namespace Cocorra.BLL.Services.OTPService
                 var otpCode = await services.GetRequiredService<IOtpCodeService>().IssueAsync(userId, purpose, ct);
                 var emailService = services.GetRequiredService<IEmailService>();
                 if (isReset)
-                    await emailService.SendPasswordResetEmailAsync(to, firstName, to, otpCode, logoUrl, ct);
+                    await emailService.SendPasswordResetEmailAsync(to, firstName, to, otpCode, logoUrl, language, ct);
                 else
-                    await emailService.SendOtpEmailAsync(to, firstName, to, otpCode, logoUrl, ct);
+                    await emailService.SendOtpEmailAsync(to, firstName, to, otpCode, logoUrl, language, ct);
             }, $"{(isReset ? "password reset" : "verification")} email for user {userId}");
         }
     }

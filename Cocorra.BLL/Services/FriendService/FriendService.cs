@@ -79,55 +79,61 @@ namespace Cocorra.BLL.Services.FriendService
 
             var currentUser = await _userManager.FindByIdAsync(currentUserId.ToString());
 
-            var existingRequest = await _friendRepo.GetFriendshipRelationAsync(currentUserId, targetUserId);
-
-            if (existingRequest != null)
-            {
-                if (existingRequest.Status == FriendRequestStatus.Pending)
-                    return BadRequest<string>("A friend request is already pending between you two.");
-                if (existingRequest.Status == FriendRequestStatus.Accepted)
-                    return BadRequest<string>("You are already friends.");
-            }
-
-            using var transaction = _friendRepo.BeginTransaction();
             try
             {
-                FriendRequest request;
+                var outcome = await _friendRepo.ExecuteInTransactionAsync(async () =>
+                {
+                    var existingRequest = await _friendRepo.GetFriendshipRelationAsync(currentUserId, targetUserId);
 
-                if (existingRequest != null && existingRequest.Status == FriendRequestStatus.Rejected)
-                {
-                    existingRequest.SenderId = currentUserId;
-                    existingRequest.ReceiverId = targetUserId;
-                    existingRequest.Status = FriendRequestStatus.Pending;
-                    existingRequest.CreatedAt = DateTime.UtcNow;
-                    await _friendRepo.UpdateAsync(existingRequest);
-                    request = existingRequest;
-                }
-                else
-                {
-                    request = new FriendRequest
+                    if (existingRequest != null)
                     {
-                        SenderId = currentUserId,
-                        ReceiverId = targetUserId,
-                        Status = FriendRequestStatus.Pending,
-                        CreatedAt = DateTime.UtcNow
+                        if (existingRequest.Status == FriendRequestStatus.Pending)
+                            return (false, (Response: BadRequest<string>("A friend request is already pending between you two."), NotificationText: (NotificationText?)null));
+                        if (existingRequest.Status == FriendRequestStatus.Accepted)
+                            return (false, (Response: BadRequest<string>("You are already friends."), NotificationText: (NotificationText?)null));
+                    }
+
+                    FriendRequest request;
+
+                    if (existingRequest != null && existingRequest.Status == FriendRequestStatus.Rejected)
+                    {
+                        existingRequest.SenderId = currentUserId;
+                        existingRequest.ReceiverId = targetUserId;
+                        existingRequest.Status = FriendRequestStatus.Pending;
+                        existingRequest.CreatedAt = DateTime.UtcNow;
+                        await _friendRepo.UpdateAsync(existingRequest);
+                        request = existingRequest;
+                    }
+                    else
+                    {
+                        request = new FriendRequest
+                        {
+                            SenderId = currentUserId,
+                            ReceiverId = targetUserId,
+                            Status = FriendRequestStatus.Pending,
+                            CreatedAt = DateTime.UtcNow
+                        };
+                        await _friendRepo.AddAsync(request);
+                    }
+
+                    var notificationText = NotificationTexts.FriendRequest(targetUser.PreferredLanguage, currentUser?.FirstName);
+                    var notification = new Notification
+                    {
+                        UserId = targetUserId,
+                        Title = notificationText.Title,
+                        Message = notificationText.Body,
+                        Type = NotificationType.FriendRequest,
+                        ReferenceId = request.Id,
+                        CreatedAt = DateTime.UtcNow,
+                        IsRead = false
                     };
-                    await _friendRepo.AddAsync(request);
-                }
+                    await _notificationRepo.AddAsync(notification);
 
-                var notification = new Notification
-                {
-                    UserId = targetUserId,
-                    Title = "New Friend Request",
-                    Message = $"{currentUser?.FirstName} sent you a friend request.",
-                    Type = NotificationType.FriendRequest,
-                    ReferenceId = request.Id,
-                    CreatedAt = DateTime.UtcNow,
-                    IsRead = false
-                };
-                await _notificationRepo.AddAsync(notification);
+                    return (true, (Response: Success("Friend request sent successfully."), NotificationText: (NotificationText?)notificationText));
+                });
 
-                transaction.Commit();
+                if (!outcome.Response.Succeeded)
+                    return outcome.Response;
 
                 // AN-030: without an origin, friend requests cannot be attributed to the
                 // surface that produced them, so there is no way to tell whether rooms actually
@@ -138,88 +144,98 @@ namespace Cocorra.BLL.Services.FriendService
                     origin = "friend_list"
                 });
 
-                try 
+                try
                 {
-                    if (!string.IsNullOrEmpty(targetUser?.FcmToken))
-                        await _pushService.SendPushNotificationAsync(targetUser.FcmToken, "New Friend Request", notification.Message, new Dictionary<string, string> { { "type", "general" } }); 
-                } 
+                    if (!string.IsNullOrEmpty(targetUser.FcmToken))
+                        await _pushService.SendPushNotificationAsync(targetUser.FcmToken, outcome.NotificationText!.Title, outcome.NotificationText.Body, new Dictionary<string, string> { { "type", "general" } });
+                }
                 catch (Exception ex)
                 {
                     _logger.LogError(ex, "FCM push notification failed for friend request. SenderId: {SenderId}, TargetUserId: {TargetUserId}", currentUserId, targetUserId);
                 }
 
-                return Success("Friend request sent successfully.");
+                return outcome.Response;
             }
-            catch (DbUpdateException)
+            catch (DbUpdateException ex)
             {
-                transaction.Rollback();
+                _logger.LogWarning(ex, "Friend request could not be saved. SenderId: {SenderId}, TargetUserId: {TargetUserId}", currentUserId, targetUserId);
                 return BadRequest<string>("A request is already in progress.");
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                transaction.Rollback();
+                _logger.LogError(ex, "Friend request failed. SenderId: {SenderId}, TargetUserId: {TargetUserId}", currentUserId, targetUserId);
                 return BadRequest<string>("An internal error occurred while processing the request.");
             }
         }
 
         public async Task<Response<string>> RespondToFriendRequestAsync(Guid currentUserId, Guid senderId, bool accept)
         {
-            var request = await _friendRepo.GetPendingRequestAsync(senderId, currentUserId);
-
-            if (request == null)
-                return BadRequest<string>("Friend request not found or already processed.");
-
-            using var transaction = _friendRepo.BeginTransaction();
             try
             {
-                request.Status = accept ? FriendRequestStatus.Accepted : FriendRequestStatus.Rejected;
-                await _friendRepo.UpdateAsync(request);
+                var outcome = await _friendRepo.ExecuteInTransactionAsync(async () =>
+                {
+                    var request = await _friendRepo.GetPendingRequestAsync(senderId, currentUserId);
+
+                    if (request == null)
+                        return (false, (Response: BadRequest<string>("Friend request not found or already processed."), RequestCreatedAt: default(DateTime), SenderFcmToken: (string?)null, NotificationText: (NotificationText?)null));
+
+                    request.Status = accept ? FriendRequestStatus.Accepted : FriendRequestStatus.Rejected;
+                    await _friendRepo.UpdateAsync(request);
+
+                    string? senderFcmToken = null;
+                    NotificationText? notificationText = null;
+                    if (accept)
+                    {
+                        var currentUser = await _userManager.FindByIdAsync(currentUserId.ToString());
+                        var senderUser = await _userManager.FindByIdAsync(senderId.ToString());
+                        senderFcmToken = senderUser?.FcmToken;
+                        notificationText = NotificationTexts.FriendAccepted(senderUser?.PreferredLanguage, currentUser?.FirstName);
+
+                        var notification = new Notification
+                        {
+                            UserId = senderId,
+                            Title = notificationText.Title,
+                            Message = notificationText.Body,
+                            Type = NotificationType.FriendAccept,
+                            ReferenceId = request.Id,
+                            CreatedAt = DateTime.UtcNow,
+                            IsRead = false
+                        };
+                        await _notificationRepo.AddAsync(notification);
+                    }
+
+                    return (true, (Response: Success(accept ? "Friend request accepted." : "Friend request rejected."), RequestCreatedAt: request.CreatedAt, SenderFcmToken: senderFcmToken, NotificationText: notificationText));
+                });
+
+                if (!outcome.Response.Succeeded)
+                    return outcome.Response;
 
                 if (accept)
                 {
-                    var currentUser = await _userManager.FindByIdAsync(currentUserId.ToString());
-                    var notification = new Notification
-                    {
-                        UserId = senderId,
-                        Title = "Friend Request Accepted",
-                        Message = $"{currentUser?.FirstName} accepted your friend request.",
-                        Type = NotificationType.FriendAccept,
-                        ReferenceId = request.Id,
-                        CreatedAt = DateTime.UtcNow,
-                        IsRead = false
-                    };
-                    await _notificationRepo.AddAsync(notification);
-                    transaction.Commit();
-
                     // Reciprocity before volume: an accepted request is the connection, a sent
                     // one is only an attempt. hoursToAccept exposes the deliberation gap.
                     _eventTracker.Track(EventTypes.FriendRequestAccepted, currentUserId, new
                     {
                         senderId,
-                        hoursToAccept = Math.Round((DateTime.UtcNow - request.CreatedAt).TotalHours, 2)
+                        hoursToAccept = Math.Round((DateTime.UtcNow - outcome.RequestCreatedAt).TotalHours, 2)
                     });
 
-                    try 
-                    { 
-                        var senderUser = await _userManager.FindByIdAsync(senderId.ToString());
-                        if (!string.IsNullOrEmpty(senderUser?.FcmToken))
-                            await _pushService.SendPushNotificationAsync(senderUser.FcmToken, "Friend Request Accepted", notification.Message, new Dictionary<string, string> { { "type", "general" } }); 
-                    } 
+                    try
+                    {
+                        if (!string.IsNullOrEmpty(outcome.SenderFcmToken))
+                            await _pushService.SendPushNotificationAsync(outcome.SenderFcmToken, outcome.NotificationText!.Title, outcome.NotificationText.Body, new Dictionary<string, string> { { "type", "general" } });
+                    }
                     catch (Exception ex)
                     {
                         _logger.LogError(ex, "FCM push notification failed for accepted friend request. SenderId: {SenderId}, CurrentUserId: {CurrentUserId}", senderId, currentUserId);
                     }
                 }
-                else
-                {
-                    transaction.Commit();
-                }
 
-                return Success(accept ? "Friend request accepted." : "Friend request rejected.");
+                return outcome.Response;
             }
-            catch
+            catch (Exception ex)
             {
-                transaction.Rollback();
+                _logger.LogError(ex, "Responding to a friend request failed. SenderId: {SenderId}, CurrentUserId: {CurrentUserId}", senderId, currentUserId);
                 return BadRequest<string>("Failed to respond to friend request.");
             }
         }

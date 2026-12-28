@@ -119,8 +119,12 @@ namespace Cocorra.BLL.Services.ChatService
             try
             {
                 var sender = await _userManager.FindByIdAsync(senderId.ToString());
-                string senderName = sender != null ? $"{sender.FirstName} {sender.LastName}" : "New Message";
-                
+                var recipientLanguage = receiverAccount?.PreferredLanguage;
+                var fullName = sender != null ? $"{sender.FirstName} {sender.LastName}".Trim() : null;
+                var senderName = !string.IsNullOrWhiteSpace(fullName)
+                    ? fullName
+                    : NotificationTexts.ChatTitleFallback(recipientLanguage);
+
                 if (!string.IsNullOrEmpty(receiverAccount?.FcmToken))
                 {
                     var data = new Dictionary<string, string> { { "type", "chat" }, { "senderId", senderId.ToString() } };
@@ -128,7 +132,10 @@ namespace Cocorra.BLL.Services.ChatService
                     // Not `content`: when the app is closed the OS tray prints the body
                     // verbatim, so it has to be prose. See MessagePreview.
                     await _pushService.SendPushNotificationAsync(
-                        receiverAccount.FcmToken, senderName, MessagePreview.ForNotificationBody(content), data);
+                        receiverAccount.FcmToken,
+                        senderName,
+                        MessagePreview.ForNotificationBody(content, recipientLanguage),
+                        data);
                 }
             }
             catch (Exception ex)

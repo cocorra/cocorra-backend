@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Threading.Tasks;
+using Cocorra.BLL.Base;
 using Cocorra.BLL.Services.EventTracking;
 using Cocorra.BLL.Services.NotificationService;
 using Cocorra.BLL.Services.RealTimeNotifier;
@@ -31,6 +32,7 @@ public class SupportServiceTests
     private readonly Mock<ISupportRepository> _supportRepoMock = new();
     private readonly FakePrivateFileUrlIssuer FileUrls = new();
     private readonly Mock<IUploadImage> _uploadImageMock = new();
+    private readonly Mock<IUploadVoice> _uploadVoiceMock = new();
     private readonly Mock<UserManager<ApplicationUser>> _userManagerMock = TestIdentityHelper.CreateMockUserManager();
     private readonly Mock<INotificationRepository> _notificationRepoMock = new();
     private readonly Mock<IRealTimeNotifier> _realTimeNotifierMock = new();
@@ -50,6 +52,7 @@ public class SupportServiceTests
         _service = new SupportService(
             _supportRepoMock.Object,
             _uploadImageMock.Object,
+            _uploadVoiceMock.Object,
             _userManagerMock.Object,
             _notificationRepoMock.Object,
             _realTimeNotifierMock.Object,
@@ -217,6 +220,51 @@ public class SupportServiceTests
             rep.ScreenshotPath == "Uploads/img/Support/report.png")), Times.Once);
     }
 
+    [Theory]
+    [InlineData("Error:FileTooLarge", ErrorCodes.FileTooLarge)]
+    [InlineData("Error:InvalidExtension", ErrorCodes.FileTypeNotSupported)]
+    [InlineData("Error:FakeImage", ErrorCodes.FileTypeNotSupported)]
+    [InlineData("Error:ServerException", ErrorCodes.UploadFailed)]
+    public async Task SubmitTicketAndReport_ScreenshotUploadError_ReturnsMappedErrorCodeUnchangedMessageAndStoresNothing(
+        string uploadResult,
+        string expectedErrorCode)
+    {
+        var fileMock = new Mock<IFormFile>();
+        fileMock.Setup(f => f.Length).Returns(100);
+        _uploadImageMock.Setup(u => u.SavePrivateImageAsync(fileMock.Object, "Support"))
+            .ReturnsAsync(uploadResult);
+
+        var ticketResult = await _service.SubmitTicketAsync(Guid.NewGuid(), new SubmitSupportTicketDto
+        {
+            Type = SupportTicketType.TechnicalProblem,
+            Message = "Button not working",
+            Screenshot = fileMock.Object
+        });
+
+        Assert.False(ticketResult.Succeeded);
+        Assert.Equal(HttpStatusCode.BadRequest, ticketResult.StatusCode);
+        Assert.Equal(expectedErrorCode, ticketResult.ErrorCode);
+        Assert.Equal(uploadResult, ticketResult.Message);
+        _supportRepoMock.Verify(r => r.AddTicketAsync(It.IsAny<SupportTicket>()), Times.Never);
+
+        var reportResult = await _service.SubmitReportAsync(Guid.NewGuid(), new SubmitReportDto
+        {
+            ReportedUserId = Guid.NewGuid(),
+            Category = ReportCategory.Spam,
+            Description = "Spamming",
+            Screenshot = fileMock.Object
+        });
+
+        Assert.False(reportResult.Succeeded);
+        Assert.Equal(HttpStatusCode.BadRequest, reportResult.StatusCode);
+        Assert.Equal(expectedErrorCode, reportResult.ErrorCode);
+        Assert.Equal(uploadResult, reportResult.Message);
+        _supportRepoMock.Verify(r => r.AddReportAsync(It.IsAny<Report>()), Times.Never);
+        _eventTrackerMock.Verify(
+            t => t.Track(It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<object?>()),
+            Times.Never);
+    }
+
     [Fact]
     public async Task SubmitReportAsync_MissingBothUserAndRoom_ReturnsBadRequest()
     {
@@ -347,7 +395,7 @@ public class SupportServiceTests
 
         _pushServiceMock.Verify(p => p.SendPushNotificationAsync(
             "fcm_warn",
-            "Admin Warning",
+            "تحذير من الإدارة",
             "Stop spamming rooms",
             It.IsAny<Dictionary<string, string>>()), Times.Once);
     }

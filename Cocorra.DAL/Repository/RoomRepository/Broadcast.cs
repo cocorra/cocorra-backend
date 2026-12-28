@@ -9,12 +9,14 @@ internal sealed class Broadcast
     private const int DroppedThresholdMinutes = 5;
 
     public required Room Room { get; init; }
+    public int EffectiveCategoryId { get; init; }
     public RoomCompletion State { get; init; }
     public double? Seconds { get; init; }
     public double? Percent { get; init; }
 
     public static IQueryable<Broadcast> Measure(IQueryable<Room> rooms, DateTime now) =>
-        from room in rooms
+        from entry in rooms.WithEffectiveCategory()
+        let room = entry.Room
         let start = room.ActualStartedAtUtc
         let end = room.Status == RoomStatus.Live ? now : room.ActualEndedAtUtc
         let booked = room.InitialBookedDurationMinutes
@@ -29,6 +31,7 @@ internal sealed class Broadcast
         select new Broadcast
         {
             Room = room,
+            EffectiveCategoryId = entry.EffectiveCategoryId,
             Seconds = seconds,
             Percent = tracked ? seconds * 100 / (booked * 60.0) : null,
             State = room.Status == RoomStatus.Scheduled ||

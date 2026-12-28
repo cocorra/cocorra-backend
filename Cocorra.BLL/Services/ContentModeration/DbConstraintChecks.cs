@@ -25,5 +25,20 @@ namespace Cocorra.BLL.Services.ContentModeration
 
             return false;
         }
+
+        public static bool IsForeignKeyViolation(Exception ex)
+        {
+            for (Exception? current = ex; current is not null; current = current.InnerException)
+            {
+                if (current is SqlException sqlEx)
+                    return sqlEx.Number == 547;
+
+                // SQLite (used by unit tests) has no compile-time assembly reference in BLL.
+                if (current.Message.Contains("FOREIGN KEY constraint failed", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+
+            return false;
+        }
     }
 }

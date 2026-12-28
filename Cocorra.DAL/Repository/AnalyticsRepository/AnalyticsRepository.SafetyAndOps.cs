@@ -31,7 +31,8 @@ namespace Cocorra.DAL.Repository.AnalyticsRepository
             var categoryByRoom = await _context.Rooms
                 .AsNoTracking()
                 .Where(r => reportedRoomIds.Contains(r.Id))
-                .ToDictionaryAsync(r => r.Id, r => r.Category);
+                .WithEffectiveCategory()
+                .ToDictionaryAsync(x => x.Room.Id, x => x.EffectiveCategoryId);
 
             var reportsByCategory = withRoom
                 .Where(r => categoryByRoom.ContainsKey(r.ReportedRoomId!.Value))
@@ -43,33 +44,42 @@ namespace Cocorra.DAL.Repository.AnalyticsRepository
             var joinsByCategory = await _context.RoomParticipants
                 .AsNoTracking()
                 .Where(p => p.JoinedAt >= fromUtc && p.JoinedAt <= toUtc && p.UserId != p.Room!.HostId)
-                .GroupBy(p => p.Room!.Category)
-                .Select(g => new { Category = g.Key, Joins = g.Count() })
+                .Select(p => p.Room!)
+                .Select(RoomCategoryRules.EffectiveIdExpression)
+                .GroupBy(id => id)
+                .Select(g => new { CategoryId = g.Key, Joins = g.Count() })
                 .ToListAsync();
 
-            var joinsLookup = joinsByCategory.ToDictionary(j => j.Category, j => j.Joins);
+            var joinsLookup = joinsByCategory.ToDictionary(j => j.CategoryId, j => j.Joins);
 
             var roomsByCategory = await _context.Rooms
                 .AsNoTracking()
                 .Where(r => r.CreatedAt >= fromUtc && r.CreatedAt <= toUtc)
-                .GroupBy(r => r.Category)
-                .Select(g => new { Category = g.Key, Rooms = g.Count() })
+                .Select(RoomCategoryRules.EffectiveIdExpression)
+                .GroupBy(id => id)
+                .Select(g => new { CategoryId = g.Key, Rooms = g.Count() })
                 .ToListAsync();
 
-            var roomsLookup = roomsByCategory.ToDictionary(r => r.Category, r => r.Rooms);
+            var roomsLookup = roomsByCategory.ToDictionary(r => r.CategoryId, r => r.Rooms);
 
-            var categories = Enum.GetValues<RoomCategory>()
+            var allCategories = await _context.RoomCategories
+                .AsNoTracking()
+                .OrderBy(c => c.SortOrder)
+                .ThenBy(c => c.Id)
+                .ToListAsync();
+
+            var categories = allCategories
                 .Select(category =>
                 {
-                    var reportCount = reportsByCategory.TryGetValue(category, out var rc) ? rc : 0;
-                    var joins = joinsLookup.TryGetValue(category, out var j) ? j : 0;
+                    var reportCount = reportsByCategory.TryGetValue(category.Id, out var rc) ? rc : 0;
+                    var joins = joinsLookup.TryGetValue(category.Id, out var j) ? j : 0;
 
                     return new ReportRateByCategoryDto
                     {
-                        Category = category.ToString(),
+                        Category = category.NameEn,
                         ReportCount = reportCount,
                         RoomJoins = joins,
-                        RoomsInCategory = roomsLookup.TryGetValue(category, out var rm) ? rm : 0,
+                        RoomsInCategory = roomsLookup.TryGetValue(category.Id, out var rm) ? rm : 0,
                         // Null, not 0: with no joins there is no exposure to normalise against,
                         // and a rate of zero would read as "this category is safe".
                         ReportsPer1000Joins = joins > 0

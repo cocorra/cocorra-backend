@@ -39,6 +39,7 @@ namespace Cocorra.BLL.Services.SupportService
 
         private readonly ISupportRepository _supportRepo;
         private readonly IUploadImage _uploadImage;
+        private readonly IUploadVoice _uploadVoice;
         private readonly UserManager<ApplicationUser> _userManager;
         private readonly INotificationRepository _notificationRepo;
         private readonly IRealTimeNotifier _realTimeNotifier;
@@ -52,6 +53,7 @@ namespace Cocorra.BLL.Services.SupportService
         public SupportService(
             ISupportRepository supportRepo,
             IUploadImage uploadImage,
+            IUploadVoice uploadVoice,
             UserManager<ApplicationUser> userManager,
             INotificationRepository notificationRepo,
             IRealTimeNotifier realTimeNotifier,
@@ -65,6 +67,7 @@ namespace Cocorra.BLL.Services.SupportService
         {
             _supportRepo = supportRepo;
             _uploadImage = uploadImage;
+            _uploadVoice = uploadVoice;
             _userManager = userManager;
             _notificationRepo = notificationRepo;
             _realTimeNotifier = realTimeNotifier;
@@ -166,7 +169,7 @@ namespace Cocorra.BLL.Services.SupportService
             {
                 screenshotPath = await _uploadImage.SavePrivateImageAsync(dto.Screenshot, "Support");
                 if (screenshotPath.StartsWith("Error"))
-                    return BadRequest<string>(screenshotPath);
+                    return BadRequest<string>(screenshotPath).WithErrorCode(UploadErrorCodes.FromUploadResult(screenshotPath));
             }
 
             var ticket = new SupportTicket
@@ -197,7 +200,7 @@ namespace Cocorra.BLL.Services.SupportService
             {
                 screenshotPath = await _uploadImage.SavePrivateImageAsync(dto.Screenshot, "Support");
                 if (screenshotPath.StartsWith("Error"))
-                    return BadRequest<string>(screenshotPath);
+                    return BadRequest<string>(screenshotPath).WithErrorCode(UploadErrorCodes.FromUploadResult(screenshotPath));
             }
 
             var report = new Report
@@ -670,11 +673,12 @@ namespace Cocorra.BLL.Services.SupportService
                     if (report.ReportedUserId == null)
                         return BadRequest<string>("This report has no reported user to warn.");
 
+                    var warningText = NotificationTexts.AdminWarning(reportedUser?.PreferredLanguage, dto.AdminNote);
                     var warning = new Notification
                     {
                         UserId = report.ReportedUserId.Value,
-                        Title = "Admin Warning",
-                        Message = dto.AdminNote ?? "You have received a warning from the admin team for violating community guidelines.",
+                        Title = warningText.Title,
+                        Message = warningText.Body,
                         Type = NotificationType.AdminWarning,
                         ReferenceId = report.Id,
                         CreatedAt = DateTime.UtcNow,
@@ -710,11 +714,12 @@ namespace Cocorra.BLL.Services.SupportService
                         report.ReportedUserId.Value,
                         "Your account has been temporarily suspended for 24 hours.");
 
+                    var muteText = NotificationTexts.TemporarySuspension(reportedUser.PreferredLanguage);
                     var muteNotification = new Notification
                     {
                         UserId = report.ReportedUserId.Value,
-                        Title = "Account Locked",
-                        Message = "Your account has been temporarily suspended for 24 hours.",
+                        Title = muteText.Title,
+                        Message = muteText.Body,
                         Type = NotificationType.AdminWarning,
                         ReferenceId = report.Id,
                         CreatedAt = DateTime.UtcNow,
@@ -749,6 +754,8 @@ namespace Cocorra.BLL.Services.SupportService
 
                     if (reportedUser == null) return NotFound<string>("Reported user not found.");
 
+                    var voicePathToDelete = reportedUser.VoiceVerificationPath;
+
                     reportedUser.Status = UserStatus.Banned;
                     await _userManager.SetLockoutEnabledAsync(reportedUser, true);
                     await _userManager.SetLockoutEndDateAsync(reportedUser, DateTimeOffset.UtcNow.AddYears(100));
@@ -762,11 +769,12 @@ namespace Cocorra.BLL.Services.SupportService
                         report.ReportedUserId.Value,
                         "Your account has been permanently banned.");
 
+                    var banText = NotificationTexts.PermanentBan(reportedUser.PreferredLanguage);
                     var banNotification = new Notification
                     {
                         UserId = report.ReportedUserId.Value,
-                        Title = "Account Locked",
-                        Message = "Your account has been permanently banned.",
+                        Title = banText.Title,
+                        Message = banText.Body,
                         Type = NotificationType.AdminWarning,
                         ReferenceId = report.Id,
                         CreatedAt = DateTime.UtcNow,
@@ -787,7 +795,12 @@ namespace Cocorra.BLL.Services.SupportService
 
                     // Clear FCM token after push is sent
                     reportedUser.FcmToken = null;
-                    await _userManager.UpdateAsync(reportedUser);
+                    reportedUser.VoiceVerificationPath = null;
+                    var banUpdateResult = await _userManager.UpdateAsync(reportedUser);
+                    if (banUpdateResult.Succeeded && !string.IsNullOrEmpty(voicePathToDelete))
+                    {
+                        await _uploadVoice.DeleteVoiceAsync(voicePathToDelete, reportedUser.Id, "ReportBan");
+                    }
                     await _userManager.UpdateSecurityStampAsync(reportedUser);
                     await _supportRepo.ReleaseActiveChatsForStaffAsync(reportedUser.Id.ToString());
 
@@ -865,7 +878,10 @@ namespace Cocorra.BLL.Services.SupportService
         /// Never throws: a failed push must not fail the message that was already written.
         /// </summary>
         private async Task SendSupportChatPushAsync(
-            string? recipientUserId, Guid chatId, string title, string content)
+            string? recipientUserId,
+            Guid chatId,
+            Func<string?, string> resolveTitle,
+            string content)
         {
             if (string.IsNullOrEmpty(recipientUserId))
             {
@@ -880,6 +896,8 @@ namespace Cocorra.BLL.Services.SupportService
                     return;
                 }
 
+                var recipientLanguage = recipient.PreferredLanguage;
+
                 var data = new Dictionary<string, string>
                 {
                     { "type", "support_chat" },
@@ -889,7 +907,10 @@ namespace Cocorra.BLL.Services.SupportService
                 // Content is client-supplied and may be a JSON envelope; the tray would
                 // print it verbatim. See MessagePreview.
                 await _pushService.SendPushNotificationAsync(
-                    recipient.FcmToken, title, MessagePreview.ForNotificationBody(content), data);
+                    recipient.FcmToken,
+                    resolveTitle(recipientLanguage),
+                    MessagePreview.ForNotificationBody(content, recipientLanguage),
+                    data);
             }
             catch (Exception ex)
             {
@@ -977,13 +998,15 @@ namespace Cocorra.BLL.Services.SupportService
             {
                 var sender = await _userManager.FindByIdAsync(userId);
                 var senderName = sender is null
-                    ? "Support request"
+                    ? null
                     : $"{sender.FirstName} {sender.LastName}".Trim();
 
                 await SendSupportChatPushAsync(
                     chat.AdminId,
                     chat.Id,
-                    string.IsNullOrWhiteSpace(senderName) ? "Support request" : senderName,
+                    lang => string.IsNullOrWhiteSpace(senderName)
+                        ? NotificationTexts.SupportRequestTitleFallback(lang)
+                        : senderName,
                     dto.Content);
             }
 
@@ -1079,9 +1102,13 @@ namespace Cocorra.BLL.Services.SupportService
                 UserId = chat.UserId
             };
 
-            // "Cocorra Support" rather than the admin's name: which admin claimed the chat
-            // is not something the user is shown anywhere else in the product.
-            await SendSupportChatPushAsync(chat.UserId, chat.Id, "Cocorra Support", dto.Content);
+            // "Cocorra Support" / "دعم كوكورا" rather than the admin's name: which admin claimed
+            // the chat is not something the user is shown anywhere else in the product.
+            await SendSupportChatPushAsync(
+                chat.UserId,
+                chat.Id,
+                NotificationTexts.SupportBrandTitle,
+                dto.Content);
 
             return Success(resultDto);
         }
