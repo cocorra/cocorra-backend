@@ -228,7 +228,14 @@ public class RoomService : ResponseHandler, IRoomService
 
             await _roomRepo.AddAsync(room);
             uploadedImagePath = null;
-            _eventTracker.Track(EventTypes.RoomCreated, hostId, new { roomId = room.Id, category = room.Category.ToString(), isPrivate = room.IsPrivate });
+            var effectiveCategoryId = RoomCategoryRules.EffectiveId(room);
+            _eventTracker.Track(EventTypes.RoomCreated, hostId, new
+            {
+                roomId = room.Id,
+                category = room.Category.ToString(),
+                categoryId = effectiveCategoryId,
+                isPrivate = room.IsPrivate
+            });
 
             // Go-live path 1 of 2. Claims the room on the media server before any token for it
             // is minted, so it exists rather than being conjured up by whoever connects first.
@@ -245,6 +252,7 @@ public class RoomService : ResponseHandler, IRoomService
                 {
                     roomId = room.Id,
                     category = room.Category.ToString(),
+                    categoryId = effectiveCategoryId,
                     isPrivate = room.IsPrivate,
                     startPath = "created_live",
                     scheduledStartUtc = room.StartDate,
@@ -823,6 +831,7 @@ public class RoomService : ResponseHandler, IRoomService
             {
                 roomId = room.Id,
                 category = room.Category.ToString(),
+                categoryId = RoomCategoryRules.EffectiveId(room),
                 isPrivate = room.IsPrivate,
                 startPath = "scheduled_started",
                 scheduledStartUtc = room.StartDate,
@@ -1058,7 +1067,8 @@ public class RoomService : ResponseHandler, IRoomService
                 actualDurationSeconds = Math.Round((DateTime.UtcNow - airtimeFrom).TotalSeconds),
                 endReason,
                 peakParticipants = participants.Count,
-                category = room.Category.ToString()
+                category = room.Category.ToString(),
+                categoryId = RoomCategoryRules.EffectiveId(room)
             },
             schemaVersion: 2);
 

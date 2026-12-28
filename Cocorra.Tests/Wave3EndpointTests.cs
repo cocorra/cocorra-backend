@@ -155,7 +155,7 @@ namespace Cocorra.Tests
             {
                 var result = await Repo(scope).GetReportRateByCategoryAsync(from.AddDays(-1), from.AddDays(1));
 
-                var mh = result.Categories.Single(c => c.Category == nameof(RoomCategory.MentalHealth));
+                var mh = result.Categories.Single(c => c.Category == "Mental Health");
                 var others = result.Categories.Single(c => c.Category == nameof(RoomCategory.Others));
 
                 Assert.Equal(1, mh.ReportCount);

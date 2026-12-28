@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
-using System.Threading;
 using System.Threading.Tasks;
 using Cocorra.BLL.Base;
 using Cocorra.BLL.Services.AuditLogs;
@@ -18,6 +17,7 @@ using Cocorra.DAL.DTOS.RoomCategoryDto;
 using Cocorra.DAL.DTOS.RoomDto;
 using Cocorra.DAL.Enums;
 using Cocorra.DAL.Models;
+using Cocorra.DAL.Repository.AnalyticsRepository;
 using Cocorra.DAL.Repository.AuditLogRepository;
 using Cocorra.DAL.Repository.RoomCategoryRepository;
 using Cocorra.DAL.Repository.RoomRepository;
@@ -393,6 +393,104 @@ public sealed class RoomCategoriesSqlServerTests
 
             var sortDesc = await roomService.GetAdminRoomsAsync(Query(sort: AdminRoomSortField.Category, dir: SortDirection.Desc));
             Assert.Equal(new[] { relRoomId, nullZeroRoomId, othersRoomId, nullMhRoomId, careerRoomId }, sortDesc.Data!.Select(r => r.Id).ToArray());
+        }
+        finally
+        {
+            await using var cleanupDb = new AppDbContext(options);
+            await cleanupDb.Database.EnsureDeletedAsync();
+        }
+    }
+
+    [LocalDbFact]
+    public async Task AnalyticsQueries_OnSqlServer_TranslateEffectiveCategoryGroupingAndReportRates()
+    {
+        var connectionString = NewDatabaseConnectionString("CocorraRoomCatAnalyticsSqlIT");
+        var options = BuildOptions(connectionString);
+        var admin = new StaffActor(Guid.NewGuid(), IsAdmin: true, Roles: AppRoles.Admin);
+        var t0 = new DateTime(2026, 12, 18, 12, 0, 0, DateTimeKind.Utc);
+
+        try
+        {
+            Guid customRoomId, inactiveRoomId, nullZeroRoomId, renamedMhRoomId;
+
+            await using (var setupDb = new AppDbContext(options))
+            {
+                await setupDb.Database.MigrateAsync();
+                var catService = BuildService(setupDb);
+
+                Assert.True((await catService.UpdateAsync(
+                    RoomCategoryRules.MentalHealthId,
+                    new UpdateRoomCategoryDto { NameAr = "العافية", NameEn = "Wellness", SortOrder = 2, IsActive = true },
+                    admin)).Succeeded);
+
+                var custom = await catService.CreateAsync(new CreateRoomCategoryDto { NameAr = "التربية", NameEn = "Parenting" }, admin);
+                var inactive = await catService.CreateAsync(new CreateRoomCategoryDto { NameAr = "مؤرشف", NameEn = "Archived" }, admin);
+                Assert.True((await catService.UpdateAsync(
+                    inactive.Data!.Id,
+                    new UpdateRoomCategoryDto { NameAr = "مؤرشف", NameEn = "Archived", SortOrder = 5, IsActive = false },
+                    admin)).Succeeded);
+
+                var hostId = Guid.NewGuid();
+                var listenerId = Guid.NewGuid();
+                var reporterId = Guid.NewGuid();
+                setupDb.Users.AddRange(
+                    new ApplicationUser { Id = hostId, UserName = $"h-{hostId:N}", Email = $"h-{hostId:N}@sql.test", FirstName = "H", LastName = "T", Status = UserStatus.Active },
+                    new ApplicationUser { Id = listenerId, UserName = $"l-{listenerId:N}", Email = $"l-{listenerId:N}@sql.test", FirstName = "L", LastName = "T", Status = UserStatus.Active },
+                    new ApplicationUser { Id = reporterId, UserName = $"r-{reporterId:N}", Email = $"r-{reporterId:N}@sql.test", FirstName = "R", LastName = "T", Status = UserStatus.Active });
+
+                customRoomId = Guid.NewGuid();
+                inactiveRoomId = Guid.NewGuid();
+                nullZeroRoomId = Guid.NewGuid();
+                renamedMhRoomId = Guid.NewGuid();
+
+                setupDb.Rooms.AddRange(
+                    new Room { Id = customRoomId, HostId = hostId, RoomTitle = "Custom", Category = RoomCategory.Others, CategoryId = custom.Data!.Id, Status = RoomStatus.Live, CreatedAt = t0, StartDate = t0 },
+                    new Room { Id = inactiveRoomId, HostId = hostId, RoomTitle = "Inactive", Category = RoomCategory.Others, CategoryId = inactive.Data.Id, Status = RoomStatus.Ended, CreatedAt = t0, StartDate = t0 },
+                    new Room { Id = nullZeroRoomId, HostId = hostId, RoomTitle = "Legacy0", Category = (RoomCategory)0, CategoryId = null, Status = RoomStatus.Ended, CreatedAt = t0, StartDate = t0 },
+                    new Room { Id = renamedMhRoomId, HostId = hostId, RoomTitle = "Renamed", Category = RoomCategory.MentalHealth, CategoryId = null, Status = RoomStatus.Live, CreatedAt = t0, StartDate = t0 });
+
+                setupDb.RoomParticipants.AddRange(
+                    new RoomParticipant { RoomId = customRoomId, UserId = listenerId, JoinedAt = t0.AddMinutes(5) },
+                    new RoomParticipant { RoomId = inactiveRoomId, UserId = listenerId, JoinedAt = t0.AddMinutes(5) },
+                    new RoomParticipant { RoomId = nullZeroRoomId, UserId = listenerId, JoinedAt = t0.AddMinutes(5) });
+
+                setupDb.Reports.Add(new Report
+                {
+                    Id = Guid.NewGuid(),
+                    ReporterId = reporterId,
+                    ReportedRoomId = inactiveRoomId,
+                    Description = "safety spike",
+                    CreatedAt = t0.AddMinutes(10)
+                });
+
+                setupDb.UserEvents.AddRange(
+                    new UserEvent { EventId = Guid.NewGuid(), EventType = EventTypes.RoomJoined, UserId = listenerId, RoomId = customRoomId, OccurredAtUtc = t0.AddMinutes(5) },
+                    new UserEvent { EventId = Guid.NewGuid(), EventType = EventTypes.RoomJoined, UserId = listenerId, RoomId = renamedMhRoomId, OccurredAtUtc = t0.AddMinutes(6) });
+
+                await setupDb.SaveChangesAsync();
+            }
+
+            await using var readDb = new AppDbContext(options);
+            var analyticsRepo = new AnalyticsRepository(readDb);
+            var from = t0.AddDays(-1);
+            var to = t0.AddDays(1);
+
+            var roomAnalytics = await analyticsRepo.GetRoomAnalyticsAsync(from, to);
+            Assert.Equal(
+                new HashSet<string> { "Parenting", "Archived", "Others", "Wellness" },
+                roomAnalytics.RoomsByCategory.Select(c => c.Category).ToHashSet());
+
+            var mostActive = await analyticsRepo.GetMostActiveRoomsAsync(from, to);
+            Assert.Equal(new HashSet<string> { "Parenting", "Wellness" }, mostActive.Select(r => r.Category).ToHashSet());
+
+            var reportRate = await analyticsRepo.GetReportRateByCategoryAsync(from, to);
+            var byCat = reportRate.Categories.ToDictionary(c => c.Category);
+            Assert.Equal(5, byCat.Count);
+            Assert.Equal(1000.0, byCat["Archived"].ReportsPer1000Joins);
+            Assert.Equal(0.0, byCat["Parenting"].ReportsPer1000Joins);
+            Assert.Equal(0.0, byCat["Others"].ReportsPer1000Joins);
+            Assert.Null(byCat["Wellness"].ReportsPer1000Joins);
+            Assert.Null(byCat["Relationships"].ReportsPer1000Joins);
         }
         finally
         {
