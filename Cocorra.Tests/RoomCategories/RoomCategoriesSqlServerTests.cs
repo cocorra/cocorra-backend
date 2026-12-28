@@ -6,21 +6,32 @@ using System.Threading;
 using System.Threading.Tasks;
 using Cocorra.BLL.Base;
 using Cocorra.BLL.Services.AuditLogs;
+using Cocorra.BLL.Services.EventTracking;
+using Cocorra.BLL.Services.LiveKit;
+using Cocorra.BLL.Services.NotificationService;
 using Cocorra.BLL.Services.RoomCategoryService;
+using Cocorra.BLL.Services.RoomInviteService;
+using Cocorra.BLL.Services.RoomService;
+using Cocorra.BLL.Services.Upload;
 using Cocorra.DAL.Data;
 using Cocorra.DAL.DTOS.RoomCategoryDto;
+using Cocorra.DAL.DTOS.RoomDto;
 using Cocorra.DAL.Enums;
 using Cocorra.DAL.Models;
 using Cocorra.DAL.Repository.AuditLogRepository;
 using Cocorra.DAL.Repository.RoomCategoryRepository;
+using Cocorra.DAL.Repository.RoomRepository;
 using Cocorra.Tests.Helpers;
 using Cocorra.Tests.PrivateRooms;
+using MediatR;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Moq;
 using Xunit;
 
@@ -222,13 +233,20 @@ public sealed class RoomCategoriesSqlServerTests
     }
 
     [LocalDbFact]
-    public async Task ConcurrentDeleteAndRoomInsert_OnSqlServer_ExactlyOneWinsWithConsistentDatabaseState()
+    public async Task ConcurrentDeleteAndRoomCreate_OnSqlServer_ExactlyOneWinsAndLoserCleansUpOrReturnsCategoryInUse()
     {
         var connectionString = NewDatabaseConnectionString("CocorraRoomCatDeleteRaceIT");
         var options = BuildOptions(connectionString);
         var admin = new StaffActor(Guid.NewGuid(), IsAdmin: true, Roles: AppRoles.Admin);
         var hostId = Guid.NewGuid();
         var barrier = new AsyncTwoPartyBarrier();
+        const string uploadedImageUrl = "https://cdn.cocorra.test/Rooms/race.jpg";
+
+        var uploadMock = new Mock<IUploadImage>();
+        uploadMock.Setup(u => u.SaveImageAsync(It.IsAny<IFormFile>(), "Rooms")).ReturnsAsync(uploadedImageUrl);
+        var fileMock = new Mock<IFormFile>();
+        fileMock.Setup(f => f.Length).Returns(64);
+        fileMock.Setup(f => f.FileName).Returns("race.jpg");
 
         try
         {
@@ -261,41 +279,28 @@ public sealed class RoomCategoriesSqlServerTests
                 return await BuildService(db, repo).DeleteAsync(customCategoryId, admin);
             });
 
-            var insertRoomTask = Task.Run(async () =>
+            var createRoomTask = Task.Run(async () =>
             {
                 await using var db = new AppDbContext(options);
-                await barrier.ArriveAndWaitAsync();
-                db.Rooms.Add(new Room
-                {
-                    Id = Guid.NewGuid(),
-                    HostId = hostId,
-                    RoomTitle = "Racing Room",
-                    Category = RoomCategory.Others,
-                    CategoryId = customCategoryId,
-                    DurationHours = 2,
-                    Status = RoomStatus.Live
-                });
-                try
-                {
-                    await db.SaveChangesAsync();
-                    return (Succeeded: true, WasFkViolation: false);
-                }
-                catch (DbUpdateException ex) when (Cocorra.BLL.Services.ContentModeration.DbConstraintChecks.IsForeignKeyViolation(ex))
-                {
-                    return (Succeeded: false, WasFkViolation: true);
-                }
+                var roomService = BuildRoomService(db, new GatedRoomAddRepository(db, barrier), uploadMock.Object);
+                return await roomService.CreateRoomAsync(
+                    new CreateRoomDto { RoomTitle = "Racing Room", DurationHours = 2, CategoryId = customCategoryId },
+                    hostId,
+                    fileMock.Object);
             });
 
-            await Task.WhenAll(deleteTask, insertRoomTask);
+            await Task.WhenAll(deleteTask, createRoomTask);
             var deleteResult = await deleteTask;
-            var insertResult = await insertRoomTask;
+            var createResult = await createRoomTask;
 
-            Assert.NotEqual(deleteResult.Succeeded, insertResult.Succeeded);
+            Assert.NotEqual(deleteResult.Succeeded, createResult.Succeeded);
 
             await using var verifyDb = new AppDbContext(options);
             if (deleteResult.Succeeded)
             {
-                Assert.True(insertResult.WasFkViolation);
+                Assert.Equal(HttpStatusCode.BadRequest, createResult.StatusCode);
+                Assert.Equal(ErrorCodes.CategoryNotAvailable, createResult.ErrorCode);
+                uploadMock.Verify(u => u.DeleteImage(uploadedImageUrl), Times.Once);
                 Assert.False(await verifyDb.RoomCategories.AnyAsync(c => c.Id == customCategoryId));
                 Assert.Equal(0, await verifyDb.Rooms.CountAsync());
             }
@@ -303,6 +308,7 @@ public sealed class RoomCategoriesSqlServerTests
             {
                 Assert.Equal(HttpStatusCode.Conflict, deleteResult.StatusCode);
                 Assert.Equal(ErrorCodes.CategoryInUse, deleteResult.ErrorCode);
+                uploadMock.Verify(u => u.DeleteImage(It.IsAny<string>()), Times.Never);
                 Assert.True(await verifyDb.RoomCategories.AnyAsync(c => c.Id == customCategoryId));
                 Assert.Equal(1, await verifyDb.Rooms.CountAsync(r => r.CategoryId == customCategoryId));
             }
@@ -311,6 +317,128 @@ public sealed class RoomCategoriesSqlServerTests
         {
             await using var cleanupDb = new AppDbContext(options);
             await cleanupDb.Database.EnsureDeletedAsync();
+        }
+    }
+
+    [LocalDbFact]
+    public async Task AdminRoomLists_OnSqlServer_SearchBilingualSortByEnglishNameAndFilterWithNullCategoryIdRows()
+    {
+        var connectionString = NewDatabaseConnectionString("CocorraRoomCatListSqlIT");
+        var options = BuildOptions(connectionString);
+        var admin = new StaffActor(Guid.NewGuid(), IsAdmin: true, Roles: AppRoles.Admin);
+        var hostId = Guid.NewGuid();
+        var t0 = new DateTime(2026, 12, 15, 10, 0, 0, DateTimeKind.Utc);
+
+        try
+        {
+            int careerId;
+            Guid careerRoomId, othersRoomId, nullZeroRoomId, nullMhRoomId, relRoomId;
+
+            await using (var setupDb = new AppDbContext(options))
+            {
+                await setupDb.Database.MigrateAsync();
+                setupDb.Users.Add(new ApplicationUser
+                {
+                    Id = hostId,
+                    UserName = $"host-{hostId:N}",
+                    Email = $"host-{hostId:N}@sql.test",
+                    FirstName = "Sql",
+                    LastName = "Host",
+                    Status = UserStatus.Active
+                });
+                await setupDb.SaveChangesAsync();
+
+                var career = await BuildService(setupDb).CreateAsync(
+                    new CreateRoomCategoryDto { NameAr = "النمو المهني", NameEn = "Career Growth" }, admin);
+                careerId = career.Data!.Id;
+
+                var rooms = new[]
+                {
+                    new Room { Id = Guid.NewGuid(), HostId = hostId, RoomTitle = "R Career", Status = RoomStatus.Ended, Category = RoomCategory.Others, CategoryId = careerId, StartDate = t0.AddHours(1), CreatedAt = t0.AddHours(1) },
+                    new Room { Id = Guid.NewGuid(), HostId = hostId, RoomTitle = "R Others", Status = RoomStatus.Ended, Category = RoomCategory.Others, CategoryId = 3, StartDate = t0.AddHours(2), CreatedAt = t0.AddHours(2) },
+                    new Room { Id = Guid.NewGuid(), HostId = hostId, RoomTitle = "R Legacy Zero", Status = RoomStatus.Ended, Category = (RoomCategory)0, CategoryId = null, StartDate = t0.AddHours(3), CreatedAt = t0.AddHours(3) },
+                    new Room { Id = Guid.NewGuid(), HostId = hostId, RoomTitle = "R Legacy MH", Status = RoomStatus.Ended, Category = RoomCategory.MentalHealth, CategoryId = null, StartDate = t0.AddHours(4), CreatedAt = t0.AddHours(4) },
+                    new Room { Id = Guid.NewGuid(), HostId = hostId, RoomTitle = "R Rel", Status = RoomStatus.Ended, Category = RoomCategory.Relationships, CategoryId = 1, StartDate = t0.AddHours(5), CreatedAt = t0.AddHours(5) }
+                };
+                (careerRoomId, othersRoomId, nullZeroRoomId, nullMhRoomId, relRoomId) =
+                    (rooms[0].Id, rooms[1].Id, rooms[2].Id, rooms[3].Id, rooms[4].Id);
+
+                setupDb.Rooms.AddRange(rooms);
+                await setupDb.SaveChangesAsync();
+            }
+
+            await using var readDb = new AppDbContext(options);
+            var roomService = BuildRoomService(readDb);
+
+            AdminRoomListQuery Query(string? search = null, RoomCategory? legacy = null, int? roomCatId = null, AdminRoomSortField sort = AdminRoomSortField.Date, SortDirection dir = SortDirection.Asc) =>
+                new(AdminRoomScope.Ended, search, legacy, null, null, null, null, sort, dir, 1, 50) { RoomCategoryId = roomCatId };
+
+            var searchArabic = await roomService.GetAdminRoomsAsync(Query(search: "النمو المهني"));
+            Assert.Equal(new[] { careerRoomId }, searchArabic.Data!.Select(r => r.Id).ToArray());
+
+            var searchSpaceless = await roomService.GetAdminRoomsAsync(Query(search: "CAREERGROWTH"));
+            Assert.Equal(new[] { careerRoomId }, searchSpaceless.Data!.Select(r => r.Id).ToArray());
+
+            var searchMhSpaceless = await roomService.GetAdminRoomsAsync(Query(search: "MENTALHEALTH"));
+            Assert.Equal(new[] { nullMhRoomId }, searchMhSpaceless.Data!.Select(r => r.Id).ToArray());
+
+            var filterEffectiveOthers = await roomService.GetAdminRoomsAsync(Query(roomCatId: 3));
+            Assert.Equal(new HashSet<Guid> { othersRoomId, nullZeroRoomId }, filterEffectiveOthers.Data!.Select(r => r.Id).ToHashSet());
+
+            var filterLegacyOthers = await roomService.GetAdminRoomsAsync(Query(legacy: RoomCategory.Others));
+            Assert.Equal(new HashSet<Guid> { careerRoomId, othersRoomId }, filterLegacyOthers.Data!.Select(r => r.Id).ToHashSet());
+
+            var sortAsc = await roomService.GetAdminRoomsAsync(Query(sort: AdminRoomSortField.Category, dir: SortDirection.Asc));
+            Assert.Equal(new[] { careerRoomId, nullMhRoomId, othersRoomId, nullZeroRoomId, relRoomId }, sortAsc.Data!.Select(r => r.Id).ToArray());
+
+            var sortDesc = await roomService.GetAdminRoomsAsync(Query(sort: AdminRoomSortField.Category, dir: SortDirection.Desc));
+            Assert.Equal(new[] { relRoomId, nullZeroRoomId, othersRoomId, nullMhRoomId, careerRoomId }, sortDesc.Data!.Select(r => r.Id).ToArray());
+        }
+        finally
+        {
+            await using var cleanupDb = new AppDbContext(options);
+            await cleanupDb.Database.EnsureDeletedAsync();
+        }
+    }
+
+    private static RoomService BuildRoomService(AppDbContext db, IRoomRepository? roomRepoOverride = null, IUploadImage? uploadImage = null)
+    {
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["AppSettings:BaseUrl"] = "https://api.cocorra.test" })
+            .Build();
+        var liveKitMock = new Mock<ILiveKitService>();
+        liveKitMock.Setup(l => l.EnsureRoomExistsAsync(It.IsAny<Guid>(), It.IsAny<TimeSpan>())).ReturnsAsync(true);
+
+        return new RoomService(
+            roomRepoOverride ?? new RoomRepository(db),
+            Mock.Of<IMediator>(),
+            uploadImage ?? Mock.Of<IUploadImage>(),
+            config,
+            Mock.Of<IPushNotificationService>(),
+            TestIdentityHelper.CreateMockUserManager().Object,
+            liveKitMock.Object,
+            Options.Create(new LiveKitSettings { ServerUrl = "wss://lk", ApiKey = "k", ApiSecret = "s" }),
+            Mock.Of<IEventTracker>(),
+            NullLogger<RoomService>.Instance,
+            new AuditLogService(new AuditLogRepository(db), Mock.Of<IHttpContextAccessor>(), NullLogger<AuditLogService>.Instance),
+            Options.Create(new InviteSettings()),
+            new RoomCategoryRepository(db));
+    }
+
+    private sealed class GatedRoomAddRepository : RoomRepository
+    {
+        private readonly AsyncTwoPartyBarrier _beforeAddBarrier;
+
+        public GatedRoomAddRepository(AppDbContext dbContext, AsyncTwoPartyBarrier beforeAddBarrier)
+            : base(dbContext)
+        {
+            _beforeAddBarrier = beforeAddBarrier;
+        }
+
+        public override async Task<Room> AddAsync(Room entity)
+        {
+            await _beforeAddBarrier.ArriveAndWaitAsync();
+            return await base.AddAsync(entity);
         }
     }
 

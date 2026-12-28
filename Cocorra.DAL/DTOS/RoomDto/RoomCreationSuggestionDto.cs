@@ -10,6 +10,9 @@ public class RoomCreationSuggestionDto
     public string? Description { get; set; }
     public RoomCategory Category { get; set; }
     public string CategoryName { get; set; } = string.Empty;
+    public int CategoryId { get; set; }
+    public string CategoryNameAr { get; set; } = string.Empty;
+    public string CategoryNameEn { get; set; } = string.Empty;
     public int DurationHours { get; set; }
     public bool IsPrivate { get; set; }
     public DateTime FirstUsedAt { get; set; }

@@ -1,10 +1,12 @@
 using Cocorra.BLL.Events;
 using Cocorra.BLL.Services.AuditLogs;
+using Cocorra.BLL.Services.ContentModeration;
 using Cocorra.BLL.Services.LiveKit;
 using Cocorra.BLL.Services.Upload;
 using Cocorra.DAL.DTOS.RoomDto;
 using Cocorra.DAL.Enums;
 using Cocorra.DAL.Models;
+using Cocorra.DAL.Repository.RoomCategoryRepository;
 using Cocorra.DAL.Repository.RoomRepository;
 using Cocorra.BLL.Base;
 using MediatR;
@@ -36,6 +38,7 @@ public class RoomService : ResponseHandler, IRoomService
     private readonly ILogger<RoomService> _logger;
     private readonly IAuditLogService? _auditLog;
     private readonly InviteSettings _inviteSettings;
+    private readonly IRoomCategoryRepository? _roomCategoryRepo;
 
     private static readonly HashSet<int> AllowedDurations = new() { 2, 3 };
 
@@ -50,9 +53,10 @@ public class RoomService : ResponseHandler, IRoomService
         IOptions<LiveKitSettings> liveKitSettings,
         IEventTracker eventTracker,
         ILogger<RoomService> logger,
-        // Optional so existing direct callers keep compiling; DI always supplies both.
+        // Optional so existing direct callers keep compiling; DI always supplies all three.
         IAuditLogService? auditLog = null,
-        IOptions<InviteSettings>? inviteSettings = null)
+        IOptions<InviteSettings>? inviteSettings = null,
+        IRoomCategoryRepository? roomCategoryRepo = null)
     {
         _roomRepo = roomRepo;
         _mediator = mediator;
@@ -66,6 +70,7 @@ public class RoomService : ResponseHandler, IRoomService
         _logger = logger;
         _auditLog = auditLog;
         _inviteSettings = inviteSettings?.Value ?? new InviteSettings();
+        _roomCategoryRepo = roomCategoryRepo;
     }
 
     private Task RecordAuditAsync(AuditEntry entry) =>
@@ -88,8 +93,61 @@ public class RoomService : ResponseHandler, IRoomService
     private static string ResolveFullName(ApplicationUser? user, string fallback = "Unknown") =>
         RoomPresentation.ResolveFullName(user, fallback);
 
+    private async Task<IReadOnlyDictionary<int, RoomCategoryDefinition>> LoadCategoryLookupAsync() =>
+        _roomCategoryRepo is null
+            ? RoomCategoryRules.BuiltInLookup
+            : await _roomCategoryRepo.GetLookupAsync();
+
+    private async Task<((int CategoryId, RoomCategory LegacyCategory)? Resolved, Response<Guid>? Error)> ResolveCreateCategoryAsync(CreateRoomDto dto)
+    {
+        if (dto.CategoryId.HasValue)
+        {
+            if (dto.CategoryId.Value <= 0)
+                return (null, CategoryNotAvailableResponse());
+
+            if (_roomCategoryRepo is null)
+                throw new InvalidOperationException("IRoomCategoryRepository is required when CategoryId is supplied.");
+
+            var category = await _roomCategoryRepo.GetByIdNoTrackingAsync(dto.CategoryId.Value);
+            if (category is null || !category.IsActive)
+                return (null, CategoryNotAvailableResponse());
+
+            return ((category.Id, RoomCategoryRules.ToLegacyCategory(category.Id)), null);
+        }
+
+        if (dto.Category.HasValue)
+        {
+            if (!Enum.IsDefined(dto.Category.Value))
+                return (null, BadRequest<Guid>("Invalid room category.").WithErrorCode(ErrorCodes.ValidationFailed));
+
+            return (((int)dto.Category.Value, dto.Category.Value), null);
+        }
+
+        return ((RoomCategoryRules.OthersId, RoomCategory.Others), null);
+    }
+
+    private Response<Guid> CategoryNotAvailableResponse() =>
+        BadRequest<Guid>("Selected room category is not available.")
+            .WithErrorCode(ErrorCodes.CategoryNotAvailable);
+
+    private void TryDeleteUploadedImage(string? uploadedImagePath)
+    {
+        if (string.IsNullOrEmpty(uploadedImagePath))
+            return;
+
+        try
+        {
+            _uploadImage.DeleteImage(uploadedImagePath);
+        }
+        catch (Exception cleanupEx)
+        {
+            _logger.LogWarning(cleanupEx, "Failed to delete uploaded room image {ImagePath} after room creation failure.", uploadedImagePath);
+        }
+    }
+
     public async Task<Response<Guid>> CreateRoomAsync(CreateRoomDto dto, Guid hostId, IFormFile? roomImage = null)
     {
+        string? uploadedImagePath = null;
         try
         {
             // Validate duration
@@ -105,6 +163,10 @@ public class RoomService : ResponseHandler, IRoomService
                     "2026-11-11T20:00:00Z or 2026-11-11T22:00:00+02:00.");
             }
 
+            var (resolvedCategory, categoryError) = await ResolveCreateCategoryAsync(dto);
+            if (categoryError is not null)
+                return categoryError;
+
             var now = DateTime.UtcNow;
             var scheduledStartUtc = dto.ScheduledStartDate?.ToUniversalTime();
             // A start time already in the past means "start now": the room goes live immediately.
@@ -118,6 +180,7 @@ public class RoomService : ResponseHandler, IRoomService
                 if (!savedPath.StartsWith("Error", StringComparison.OrdinalIgnoreCase))
                 {
                     imagePath = savedPath;
+                    uploadedImagePath = savedPath;
                 }
             }
 
@@ -144,7 +207,8 @@ public class RoomService : ResponseHandler, IRoomService
                 DurationHours = dto.DurationHours,
                 InitialBookedDurationMinutes = dto.DurationHours * 60,
                 ActualStartedAtUtc = status == RoomStatus.Live ? now : null,
-                Category = dto.Category
+                Category = resolvedCategory!.Value.LegacyCategory,
+                CategoryId = resolvedCategory.Value.CategoryId
             };
 
             if (status == RoomStatus.Live)
@@ -163,6 +227,7 @@ public class RoomService : ResponseHandler, IRoomService
             }
 
             await _roomRepo.AddAsync(room);
+            uploadedImagePath = null;
             _eventTracker.Track(EventTypes.RoomCreated, hostId, new { roomId = room.Id, category = room.Category.ToString(), isPrivate = room.IsPrivate });
 
             // Go-live path 1 of 2. Claims the room on the media server before any token for it
@@ -219,8 +284,14 @@ public class RoomService : ResponseHandler, IRoomService
 
             return created;
         }
+        catch (DbUpdateException ex) when (DbConstraintChecks.IsForeignKeyViolation(ex))
+        {
+            TryDeleteUploadedImage(uploadedImagePath);
+            return CategoryNotAvailableResponse();
+        }
         catch (Exception ex)
         {
+            TryDeleteUploadedImage(uploadedImagePath);
             return BadRequest<Guid>($"Failed to create room: {ex.Message}");
         }
     }
@@ -544,6 +615,8 @@ public class RoomService : ResponseHandler, IRoomService
 
         var isCallerOnStage = room.HostId == currentUserId || currentParticipant.IsOnStage;
         var callerIsStaff = await IsRoomStaffAsync(room, currentUserId, currentParticipant.User);
+        var categories = await LoadCategoryLookupAsync();
+        var categoryDisplay = RoomPresentation.ResolveCategoryDisplay(room.CategoryId, room.Category, categories);
 
         var roomState = new RoomStateDto
         {
@@ -554,8 +627,11 @@ public class RoomService : ResponseHandler, IRoomService
             HostProfilePicture = hostProfilePicture,
             TotalCapacity = room.TotalCapacity,
             StageCapacity = room.StageCapacity,
-            Category = room.Category,
-            CategoryName = room.Category.ToString(),
+            Category = categoryDisplay.Category,
+            CategoryName = categoryDisplay.CategoryName,
+            CategoryId = categoryDisplay.CategoryId,
+            CategoryNameAr = categoryDisplay.CategoryNameAr,
+            CategoryNameEn = categoryDisplay.CategoryNameEn,
             IsPrivate = room.IsPrivate,
             RequireHostApproval = room.RequireHostApproval,
             IsOnStage = isCallerOnStage,
@@ -644,12 +720,13 @@ public class RoomService : ResponseHandler, IRoomService
             : null;
     }
 
-    public async Task<Response<IEnumerable<RoomSummaryDto>>> GetRoomsFeedAsync(Guid currentUserId, RoomCategory? categoryId = null, int pageNumber = 1, int pageSize = 20)
+    public async Task<Response<IEnumerable<RoomSummaryDto>>> GetRoomsFeedAsync(Guid currentUserId, RoomCategory? categoryId = null, int pageNumber = 1, int pageSize = 20, int? roomCategoryId = null)
     {
-        var activeRooms = await _roomRepo.GetActiveRoomsAsync(currentUserId, categoryId, pageNumber, pageSize);
+        var activeRooms = await _roomRepo.GetActiveRoomsAsync(currentUserId, categoryId, pageNumber, pageSize, roomCategoryId);
         if (!activeRooms.Any())
             return Success<IEnumerable<RoomSummaryDto>>(Enumerable.Empty<RoomSummaryDto>());
 
+        var categories = await LoadCategoryLookupAsync();
         var roomIds = activeRooms.Select(r => r.Id).ToList();
 
         var liveRoomIds = activeRooms.Where(r => r.Status == RoomStatus.Live).Select(r => r.Id).ToList();
@@ -681,25 +758,32 @@ public class RoomService : ResponseHandler, IRoomService
             }
         }
 
-        var resultList = activeRooms.Select(room => new RoomSummaryDto
+        var resultList = activeRooms.Select(room =>
         {
-            Id = room.Id,
-            RoomTitle = room.RoomTitle,
-            Description = room.Description,
-            Status = room.Status,
-            ScheduledStartDate = room.StartDate,
-            DurationHours = room.DurationHours,
-            Category = room.Category,
-            CategoryName = room.Category.ToString(),
-            HostId = room.HostId,
-            HostName = ResolveFullName(room.Host),
-            HostProfilePicture = room.Host != null ? BuildFullUrl(room.Host.ProfilePicturePath) : null,
-            RoomImage = BuildFullUrl(room.ImagePath),
-            ListenersCount = room.Status == RoomStatus.Live
-                ? (participantCounts.TryGetValue(room.Id, out var c) ? c : 0)
-                : (reminderCounts.TryGetValue(room.Id, out var rc) ? rc : 0),
-            IsReminderSetByMe = userReminders.Contains(room.Id),
-            IsPrivate = room.IsPrivate
+            var categoryDisplay = RoomPresentation.ResolveCategoryDisplay(room.CategoryId, room.Category, categories);
+            return new RoomSummaryDto
+            {
+                Id = room.Id,
+                RoomTitle = room.RoomTitle,
+                Description = room.Description,
+                Status = room.Status,
+                ScheduledStartDate = room.StartDate,
+                DurationHours = room.DurationHours,
+                Category = categoryDisplay.Category,
+                CategoryName = categoryDisplay.CategoryName,
+                CategoryId = categoryDisplay.CategoryId,
+                CategoryNameAr = categoryDisplay.CategoryNameAr,
+                CategoryNameEn = categoryDisplay.CategoryNameEn,
+                HostId = room.HostId,
+                HostName = ResolveFullName(room.Host),
+                HostProfilePicture = room.Host != null ? BuildFullUrl(room.Host.ProfilePicturePath) : null,
+                RoomImage = BuildFullUrl(room.ImagePath),
+                ListenersCount = room.Status == RoomStatus.Live
+                    ? (participantCounts.TryGetValue(room.Id, out var c) ? c : 0)
+                    : (reminderCounts.TryGetValue(room.Id, out var rc) ? rc : 0),
+                IsReminderSetByMe = userReminders.Contains(room.Id),
+                IsPrivate = room.IsPrivate
+            };
         }).ToList();
 
         return Success<IEnumerable<RoomSummaryDto>>(resultList);
@@ -1188,7 +1272,11 @@ public class RoomService : ResponseHandler, IRoomService
         };
 
         var (totalCount, rows) = await _roomRepo.GetAdminRoomsPageAsync(normalizedQuery);
-        var summaries = rows.Select(ToAdminRoomSummaryDto).ToList();
+        if (rows.Count == 0)
+            return Paginated<RoomSummaryDto>(Array.Empty<RoomSummaryDto>(), totalCount, pageNumber, pageSize);
+
+        var categories = await LoadCategoryLookupAsync();
+        var summaries = rows.Select(row => ToAdminRoomSummaryDto(row, categories)).ToList();
 
         return Paginated<RoomSummaryDto>(summaries, totalCount, pageNumber, pageSize);
     }
@@ -1210,26 +1298,35 @@ public class RoomService : ResponseHandler, IRoomService
         return Success<IEnumerable<AdminRoomHostDto>>(hosts);
     }
 
-    private RoomSummaryDto ToAdminRoomSummaryDto(AdminRoomRow row) => new()
+    private RoomSummaryDto ToAdminRoomSummaryDto(
+        AdminRoomRow row,
+        IReadOnlyDictionary<int, RoomCategoryDefinition> categories)
     {
-        Id = row.Room.Id,
-        RoomTitle = row.Room.RoomTitle,
-        Description = row.Room.Description,
-        Status = row.Room.Status,
-        ScheduledStartDate = row.Room.StartDate,
-        DurationHours = row.Room.DurationHours,
-        InitialBookedDurationMinutes = row.Room.InitialBookedDurationMinutes,
-        ActualDurationSeconds = row.Seconds,
-        CompletionPercent = row.Percent,
-        CompletionStatus = row.State.ToString(),
-        Category = row.Room.Category,
-        CategoryName = row.Room.Category.ToString(),
-        HostId = row.Room.HostId,
-        HostName = ResolveFullName(row.Room.Host),
-        HostProfilePicture = row.Room.Host != null ? BuildFullUrl(row.Room.Host.ProfilePicturePath) : null,
-        RoomImage = BuildFullUrl(row.Room.ImagePath),
-        ListenersCount = row.ListenersCount,
-        IsReminderSetByMe = false,
-        IsPrivate = row.Room.IsPrivate
-    };
+        var categoryDisplay = RoomPresentation.ResolveCategoryDisplay(row.Room.CategoryId, row.Room.Category, categories);
+        return new()
+        {
+            Id = row.Room.Id,
+            RoomTitle = row.Room.RoomTitle,
+            Description = row.Room.Description,
+            Status = row.Room.Status,
+            ScheduledStartDate = row.Room.StartDate,
+            DurationHours = row.Room.DurationHours,
+            InitialBookedDurationMinutes = row.Room.InitialBookedDurationMinutes,
+            ActualDurationSeconds = row.Seconds,
+            CompletionPercent = row.Percent,
+            CompletionStatus = row.State.ToString(),
+            Category = categoryDisplay.Category,
+            CategoryName = categoryDisplay.CategoryName,
+            CategoryId = categoryDisplay.CategoryId,
+            CategoryNameAr = categoryDisplay.CategoryNameAr,
+            CategoryNameEn = categoryDisplay.CategoryNameEn,
+            HostId = row.Room.HostId,
+            HostName = ResolveFullName(row.Room.Host),
+            HostProfilePicture = row.Room.Host != null ? BuildFullUrl(row.Room.Host.ProfilePicturePath) : null,
+            RoomImage = BuildFullUrl(row.Room.ImagePath),
+            ListenersCount = row.ListenersCount,
+            IsReminderSetByMe = false,
+            IsPrivate = row.Room.IsPrivate
+        };
+    }
 }

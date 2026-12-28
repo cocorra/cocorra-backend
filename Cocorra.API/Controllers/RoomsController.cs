@@ -119,7 +119,11 @@ namespace Cocorra.API.Controllers
         }
 
         [HttpGet(Router.RoomRouting.Feed)]
-        public async Task<IActionResult> GetRoomsFeed([FromQuery] RoomCategory? categoryId = null, [FromQuery] int pageNumber = 1, [FromQuery] int pageSize = 20)
+        public async Task<IActionResult> GetRoomsFeed(
+            [FromQuery] RoomCategory? categoryId = null,
+            [FromQuery] int pageNumber = 1,
+            [FromQuery] int pageSize = 20,
+            [FromQuery] int? roomCategoryId = null)
         {
             var userIdString = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
             if (!Guid.TryParse(userIdString, out Guid userId)) return Unauthorized();
@@ -127,7 +131,7 @@ namespace Cocorra.API.Controllers
             if (pageSize > 50) pageSize = 50;
             if (pageNumber < 1) pageNumber = 1;
 
-            var result = await _roomService.GetRoomsFeedAsync(userId, categoryId, pageNumber, pageSize);
+            var result = await _roomService.GetRoomsFeedAsync(userId, categoryId, pageNumber, pageSize, roomCategoryId);
             return StatusCode((int)result.StatusCode, result);
         }
 
@@ -204,7 +208,8 @@ namespace Cocorra.API.Controllers
             [FromQuery] AdminRoomSortField? sortBy = null,
             [FromQuery] SortDirection? sortDir = null,
             [FromQuery] bool? isPrivate = null,
-            [FromQuery] RoomCompletion? completionStatus = null)
+            [FromQuery] RoomCompletion? completionStatus = null,
+            [FromQuery] int? roomCategoryId = null)
         {
             var query = BuildAdminRoomListQuery(
                 AdminRoomScope.Ended,
@@ -218,7 +223,7 @@ namespace Cocorra.API.Controllers
                 hasFeedback,
                 sortBy ?? AdminRoomSortField.Date,
                 sortDir ?? SortDirection.Desc,
-                isPrivate) with { CompletionStatus = completionStatus };
+                isPrivate) with { CompletionStatus = completionStatus, RoomCategoryId = roomCategoryId };
 
             var response = await _roomService.GetAdminRoomsAsync(query);
             return StatusCode((int)response.StatusCode, response);
@@ -243,7 +248,8 @@ namespace Cocorra.API.Controllers
             [FromQuery] AdminRoomSortField? sortBy = null,
             [FromQuery] SortDirection? sortDir = null,
             [FromQuery] bool? isPrivate = null,
-            [FromQuery] RoomCompletion? completionStatus = null)
+            [FromQuery] RoomCompletion? completionStatus = null,
+            [FromQuery] int? roomCategoryId = null)
         {
             var query = BuildAdminRoomListQuery(
                 AdminRoomScope.Active,
@@ -257,7 +263,7 @@ namespace Cocorra.API.Controllers
                 hasFeedback,
                 sortBy ?? AdminRoomSortField.Status,
                 sortDir ?? SortDirection.Asc,
-                isPrivate) with { CompletionStatus = completionStatus };
+                isPrivate) with { CompletionStatus = completionStatus, RoomCategoryId = roomCategoryId };
 
             var response = await _roomService.GetAdminRoomsAsync(query);
             return StatusCode((int)response.StatusCode, response);

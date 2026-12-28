@@ -20,6 +20,7 @@ namespace Cocorra.DAL.Repository.RoomRepository
         string Title,
         string? Description,
         RoomCategory Category,
+        int? CategoryId,
         int DurationHours,
         bool IsPrivate,
         DateTime CreatedAt);
@@ -51,7 +52,7 @@ namespace Cocorra.DAL.Repository.RoomRepository
         /// Live and Scheduled rooms for the feed. Private rooms hidden from the feed are still
         /// returned to their own host.
         /// </summary>
-        Task<List<Room>> GetActiveRoomsAsync(Guid viewerId, RoomCategory? categoryId = null, int pageNumber = 1, int pageSize = 20);
+        Task<List<Room>> GetActiveRoomsAsync(Guid viewerId, RoomCategory? categoryId = null, int pageNumber = 1, int pageSize = 20, int? roomCategoryId = null);
 
         /// <summary>Untracked, with Host loaded.</summary>
         Task<Room?> GetByInviteTokenAsync(string inviteToken);

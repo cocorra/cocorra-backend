@@ -34,7 +34,7 @@ namespace Cocorra.DAL.Repository.RoomRepository
                                  .ThenBy(p => p.JoinedAt)
                                  .ToListAsync();
         }
-        public async Task<List<Room>> GetActiveRoomsAsync(Guid viewerId, RoomCategory? categoryId = null, int pageNumber = 1, int pageSize = 20)
+        public async Task<List<Room>> GetActiveRoomsAsync(Guid viewerId, RoomCategory? categoryId = null, int pageNumber = 1, int pageSize = 20, int? roomCategoryId = null)
         {
             var query = _dbContext.Rooms
                 .AsNoTracking()
@@ -43,7 +43,11 @@ namespace Cocorra.DAL.Repository.RoomRepository
                 .Where(r => r.Status == RoomStatus.Live || r.Status == RoomStatus.Scheduled)
                 .Where(r => r.ShowInPublicFeed || r.HostId == viewerId);
 
-            if (categoryId.HasValue)
+            if (roomCategoryId.HasValue)
+            {
+                query = query.WhereEffectiveCategoryId(roomCategoryId.Value);
+            }
+            else if (categoryId.HasValue)
             {
                 query = query.Where(r => r.Category == categoryId.Value);
             }
@@ -144,7 +148,7 @@ namespace Cocorra.DAL.Repository.RoomRepository
                 .ExecuteUpdateAsync(s => s.SetProperty(p => p.Status, to)) == 1;
 
         private static readonly Expression<Func<Room, RoomTemplateRow>> ToTemplateRow = r => new RoomTemplateRow(
-            r.Id, r.RoomTitle, r.Description, r.Category, r.DurationHours, r.IsPrivate, r.CreatedAt);
+            r.Id, r.RoomTitle, r.Description, r.Category, r.CategoryId, r.DurationHours, r.IsPrivate, r.CreatedAt);
 
         public async Task<List<RoomTemplateRow>> GetHostRoomTemplateRowsAsync(Guid hostId, bool? isPrivate, int maxRecentRows)
         {
@@ -239,7 +243,9 @@ namespace Cocorra.DAL.Repository.RoomRepository
         {
             rooms = FilterByScope(rooms, query.Scope);
 
-            if (query.Category.HasValue)
+            if (query.RoomCategoryId.HasValue)
+                rooms = rooms.WhereEffectiveCategoryId(query.RoomCategoryId.Value);
+            else if (query.Category.HasValue)
                 rooms = rooms.Where(r => r.Category == query.Category.Value);
 
             if (query.HostId.HasValue)
@@ -280,22 +286,30 @@ namespace Cocorra.DAL.Repository.RoomRepository
         {
             var trimmed = search.Trim();
             var lowerSearch = trimmed.ToLowerInvariant();
-            var categoryTerm = string.Concat(trimmed.Where(c => !char.IsWhiteSpace(c))).ToLowerInvariant();
-            var matchingCategories = Enum.GetValues<RoomCategory>()
-                .Where(c => c.ToString().ToLowerInvariant().Contains(categoryTerm, StringComparison.Ordinal))
-                .ToArray();
+            var spacelessSearch = string.Concat(trimmed.Where(c => !char.IsWhiteSpace(c))).ToLowerInvariant();
+
+            var matchingCategoryIds = _dbContext.RoomCategories
+                .AsNoTracking()
+                .Where(c =>
+                    c.NameAr.ToLower().Contains(lowerSearch)
+                    || c.NormalizedNameAr.Contains(lowerSearch)
+                    || c.NameEn.ToLower().Contains(lowerSearch)
+                    || c.NameEn.Replace(" ", "").ToLower().Contains(spacelessSearch))
+                .Select(c => c.Id);
 
             // Lowercase both sides with string.Contains rather than LIKE so SQLite's default binary
             // collation matches SQL Server and '%', '_', '[' remain literal characters.
-            return rooms.Where(r =>
-                r.RoomTitle.ToLower().Contains(lowerSearch)
-                || (r.Description != null && r.Description.ToLower().Contains(lowerSearch))
-                || _dbContext.Users
-                    .Where(u => u.Id == r.HostId)
-                    .Select(HostDisplayNameLower)
-                    .Any(name => name.Contains(lowerSearch))
-                || (r.Host != null && r.Host.Email != null && r.Host.Email.ToLower().Contains(lowerSearch))
-                || matchingCategories.Contains(r.Category));
+            return rooms.WithEffectiveCategory()
+                .Where(x =>
+                    x.Room.RoomTitle.ToLower().Contains(lowerSearch)
+                    || (x.Room.Description != null && x.Room.Description.ToLower().Contains(lowerSearch))
+                    || _dbContext.Users
+                        .Where(u => u.Id == x.Room.HostId)
+                        .Select(HostDisplayNameLower)
+                        .Any(name => name.Contains(lowerSearch))
+                    || (x.Room.Host != null && x.Room.Host.Email != null && x.Room.Host.Email.ToLower().Contains(lowerSearch))
+                    || matchingCategoryIds.Contains(x.EffectiveCategoryId))
+                .Select(x => x.Room);
         }
 
         private IQueryable<ProjectedRoomRow> ProjectAdminRooms(IQueryable<Broadcast> rooms) =>
@@ -309,6 +323,10 @@ namespace Cocorra.DAL.Repository.RoomRepository
                 HostSortName = _dbContext.Users
                     .Where(u => u.Id == b.Room.HostId)
                     .Select(HostDisplayNameLower)
+                    .FirstOrDefault() ?? "",
+                CategorySortName = _dbContext.RoomCategories
+                    .Where(c => c.Id == b.EffectiveCategoryId)
+                    .Select(c => c.NameEn.ToLower())
                     .FirstOrDefault() ?? "",
                 ListenersCount = b.Room.Status == RoomStatus.Ended
                     ? _dbContext.RoomParticipants.Count(p => p.RoomId == b.Room.Id)
@@ -333,7 +351,7 @@ namespace Cocorra.DAL.Repository.RoomRepository
                 AdminRoomSortField.ActualDuration => OrderByKey(projected, x => x.Seconds, sortDir),
                 AdminRoomSortField.CompletionPercent => OrderByKey(projected, x => x.Percent, sortDir),
                 AdminRoomSortField.Title => OrderByKey(projected, x => x.Room.RoomTitle.ToLower(), sortDir),
-                AdminRoomSortField.Category => OrderByKey(projected, CategoryRankExpression, sortDir),
+                AdminRoomSortField.Category => OrderByKey(projected, x => x.CategorySortName, sortDir),
                 AdminRoomSortField.Host => OrderByKey(projected, x => x.HostSortName, sortDir),
                 AdminRoomSortField.Status => OrderByKey(projected, StatusRankExpression, sortDir),
                 _ => throw new ArgumentOutOfRangeException(nameof(sortBy), sortBy, null)
@@ -354,40 +372,12 @@ namespace Cocorra.DAL.Repository.RoomRepository
                 : x.Room.Status == RoomStatus.Ended ? 2
                 : 3;
 
-        private static readonly Expression<Func<ProjectedRoomRow, int>> CategoryRankExpression = BuildCategoryRankExpression();
-
-        private static Expression<Func<ProjectedRoomRow, int>> BuildCategoryRankExpression()
-        {
-            // Category is stored numerically in non-alphabetical order; build a CASE expression
-            // from Enum.GetValues so alphabetical sorting translates on both SQL Server and SQLite.
-            var orderedCategories = Enum.GetValues<RoomCategory>()
-                .OrderBy(c => c.ToString(), StringComparer.OrdinalIgnoreCase)
-                .ThenBy(c => c.ToString(), StringComparer.Ordinal)
-                .ToArray();
-
-            var rowParam = Expression.Parameter(typeof(ProjectedRoomRow), "x");
-            var roomProp = Expression.Property(rowParam, nameof(ProjectedRoomRow.Room));
-            var categoryAsInt = Expression.Convert(
-                Expression.Property(roomProp, nameof(Room.Category)),
-                typeof(int));
-
-            Expression body = Expression.Constant(orderedCategories.Length);
-            for (var i = orderedCategories.Length - 1; i >= 0; i--)
-            {
-                body = Expression.Condition(
-                    Expression.Equal(categoryAsInt, Expression.Constant((int)orderedCategories[i])),
-                    Expression.Constant(i),
-                    body);
-            }
-
-            return Expression.Lambda<Func<ProjectedRoomRow, int>>(body, rowParam);
-        }
-
         private sealed class ProjectedRoomRow
         {
             public Room Room { get; init; } = null!;
             public ApplicationUser? Host { get; init; }
             public string HostSortName { get; init; } = "";
+            public string CategorySortName { get; init; } = "";
             public int ListenersCount { get; init; }
             public RoomCompletion State { get; init; }
             public double? Seconds { get; init; }

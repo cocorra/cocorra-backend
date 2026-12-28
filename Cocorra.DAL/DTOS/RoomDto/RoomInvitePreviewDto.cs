@@ -11,6 +11,9 @@ public class RoomInvitePreviewDto
     public string? Description { get; set; }
     public RoomCategory Category { get; set; }
     public string CategoryName { get; set; } = string.Empty;
+    public int CategoryId { get; set; }
+    public string CategoryNameAr { get; set; } = string.Empty;
+    public string CategoryNameEn { get; set; } = string.Empty;
     public Guid HostId { get; set; }
     public string HostName { get; set; } = string.Empty;
     public string? CoverImageUrl { get; set; }

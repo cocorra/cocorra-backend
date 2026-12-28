@@ -24,7 +24,7 @@ public interface IRoomService
     /// is active in the room. Forbidden for anyone else.
     /// </summary>
     Task<Response<ParticipantMbtiDto>> GetParticipantMbtiAsync(Guid roomId, Guid targetUserId, Guid currentUserId);
-    Task<Response<IEnumerable<RoomSummaryDto>>> GetRoomsFeedAsync(Guid currentUserId, RoomCategory? categoryId = null, int pageNumber = 1, int pageSize = 20);
+    Task<Response<IEnumerable<RoomSummaryDto>>> GetRoomsFeedAsync(Guid currentUserId, RoomCategory? categoryId = null, int pageNumber = 1, int pageSize = 20, int? roomCategoryId = null);
     Task<Response<string>> ToggleReminderAsync(Guid roomId, Guid userId);
     Task<Response<string>> StartScheduledRoomAsync(Guid roomId, Guid hostId);
     Task<Response<string>> EndRoomAsync(Guid roomId, Guid hostId, string endReason = RoomEndReasons.HostEnded);

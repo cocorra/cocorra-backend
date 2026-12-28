@@ -4,6 +4,7 @@ using Cocorra.BLL.Services.RoomInviteService;
 using Cocorra.DAL.DTOS.RoomDto;
 using Cocorra.DAL.Enums;
 using Cocorra.DAL.Models;
+using Cocorra.DAL.Repository.RoomCategoryRepository;
 using Cocorra.DAL.Repository.RoomRepository;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Configuration;
@@ -17,6 +18,7 @@ public class RoomShareLinkService : PrivateRoomServiceBase, IRoomShareLinkServic
     private const string InviteNotFound = "Invite link not found.";
 
     private readonly IRoomRepository _roomRepo;
+    private readonly IRoomCategoryRepository _roomCategoryRepo;
     private readonly UserManager<ApplicationUser> _userManager;
     private readonly IAuditLogService _auditLog;
     private readonly InviteSettings _inviteSettings;
@@ -24,12 +26,14 @@ public class RoomShareLinkService : PrivateRoomServiceBase, IRoomShareLinkServic
 
     public RoomShareLinkService(
         IRoomRepository roomRepo,
+        IRoomCategoryRepository roomCategoryRepo,
         UserManager<ApplicationUser> userManager,
         IAuditLogService auditLog,
         IOptions<InviteSettings> inviteSettings,
         IConfiguration configuration)
     {
         _roomRepo = roomRepo;
+        _roomCategoryRepo = roomCategoryRepo;
         _userManager = userManager;
         _auditLog = auditLog;
         _inviteSettings = inviteSettings.Value;
@@ -101,13 +105,19 @@ public class RoomShareLinkService : PrivateRoomServiceBase, IRoomShareLinkServic
         if (room == null || !room.IsPrivate || !string.Equals(room.InviteToken, inviteToken, StringComparison.Ordinal))
             return NotFound<RoomInvitePreviewDto>(InviteNotFound).WithErrorCode(ErrorCodes.InviteNotFound);
 
+        var categories = await _roomCategoryRepo.GetLookupAsync();
+        var categoryDisplay = RoomPresentation.ResolveCategoryDisplay(room.CategoryId, room.Category, categories);
+
         return Success(new RoomInvitePreviewDto
         {
             RoomId = room.Id,
             Title = room.RoomTitle,
             Description = room.Description,
-            Category = room.Category,
-            CategoryName = room.Category.ToString(),
+            Category = categoryDisplay.Category,
+            CategoryName = categoryDisplay.CategoryName,
+            CategoryId = categoryDisplay.CategoryId,
+            CategoryNameAr = categoryDisplay.CategoryNameAr,
+            CategoryNameEn = categoryDisplay.CategoryNameEn,
             HostId = room.HostId,
             HostName = RoomPresentation.ResolveFullName(room.Host),
             CoverImageUrl = RoomPresentation.BuildMediaUrl(_mediaBaseUrl, room.ImagePath),
