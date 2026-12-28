@@ -395,7 +395,7 @@ public class SupportServiceTests
 
         _pushServiceMock.Verify(p => p.SendPushNotificationAsync(
             "fcm_warn",
-            "Admin Warning",
+            "تحذير من الإدارة",
             "Stop spamming rooms",
             It.IsAny<Dictionary<string, string>>()), Times.Once);
     }

@@ -39,5 +39,7 @@ namespace Cocorra.DAL.AppMetaData
 
         public static string OrDefault(string? value) =>
             TryNormalize(value, out var language) ? language : Default;
+
+        public static bool IsEnglish(string? value) => OrDefault(value) == English;
     }
 }

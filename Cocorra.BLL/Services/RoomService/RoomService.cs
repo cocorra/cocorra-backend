@@ -389,11 +389,13 @@ public class RoomService : ResponseHandler, IRoomService
 
     private async Task<Response<JoinRoomResultDto>> QueueForHostAsync(Room room, Guid userId, ApplicationUser? requester)
     {
+        var hostUser = await _userManager.FindByIdAsync(room.HostId.ToString());
+        var text = NotificationTexts.JoinRequest(hostUser?.PreferredLanguage);
         var notification = new Notification
         {
             UserId = room.HostId,
-            Title = "New Join Request 🚪",
-            Message = "Someone has requested to join your private room.",
+            Title = text.Title,
+            Message = text.Body,
             Type = NotificationType.RoomReminder,
             ReferenceId = room.Id,
             CreatedAt = DateTime.UtcNow,
@@ -408,7 +410,6 @@ public class RoomService : ResponseHandler, IRoomService
             ProfilePicture = BuildFullUrl(requester?.ProfilePicturePath)
         });
 
-        var hostUser = await _userManager.FindByIdAsync(room.HostId.ToString());
         if (!string.IsNullOrEmpty(hostUser?.FcmToken))
         {
             var data = new Dictionary<string, string> { { "type", "room" }, { "roomId", room.Id.ToString() } };
@@ -443,10 +444,10 @@ public class RoomService : ResponseHandler, IRoomService
         participant.Status = ParticipantStatus.Active;
         await _roomRepo.UpdateParticipantAsync(participant);
 
-        var notification = RoomPresentation.JoinApprovedNotification(room, targetUserId);
+        var approvedUser = await _userManager.FindByIdAsync(targetUserId.ToString());
+        var notification = RoomPresentation.JoinApprovedNotification(room, targetUserId, approvedUser?.PreferredLanguage);
         await _roomRepo.AddNotificationsAsync(new List<Notification> { notification });
 
-        var approvedUser = await _userManager.FindByIdAsync(targetUserId.ToString());
         if (!string.IsNullOrEmpty(approvedUser?.FcmToken))
         {
             var data = new Dictionary<string, string> { { "type", "room" }, { "roomId", room.Id.ToString() } };
@@ -764,27 +765,34 @@ public class RoomService : ResponseHandler, IRoomService
         var reminders = await _roomRepo.GetRemindersByRoomIdAsync(roomId);
         if (reminders.Any())
         {
-            var notifications = reminders.Select(r => new Notification
-            {
-                UserId = r.UserId,
-                Title = "Room Starting Now! 🎙️",
-                Message = $"The room '{room.RoomTitle}' has just started. Join now!",
-                Type = NotificationType.RoomReminder,
-                ReferenceId = room.Id,
-                IsRead = false,
-                CreatedAt = DateTime.UtcNow
-            }).ToList();
+            var notifications = new List<Notification>(reminders.Count);
+            var pushes = new List<(string Token, NotificationText Text)>();
 
-            await _roomRepo.AddNotificationsAsync(notifications);
-            
-            var data = new Dictionary<string, string> { { "type", "room" }, { "roomId", room.Id.ToString() } };
             foreach (var r in reminders)
             {
                 var user = await _userManager.FindByIdAsync(r.UserId.ToString());
-                if (!string.IsNullOrEmpty(user?.FcmToken))
+                var text = NotificationTexts.RoomStarting(user?.PreferredLanguage, room.RoomTitle);
+                notifications.Add(new Notification
                 {
-                    await _pushService.SendPushNotificationAsync(user.FcmToken, "Room Starting Now! 🎙️", $"The room '{room.RoomTitle}' has just started. Join now!", data);
-                }
+                    UserId = r.UserId,
+                    Title = text.Title,
+                    Message = text.Body,
+                    Type = NotificationType.RoomReminder,
+                    ReferenceId = room.Id,
+                    IsRead = false,
+                    CreatedAt = DateTime.UtcNow
+                });
+
+                if (!string.IsNullOrEmpty(user?.FcmToken))
+                    pushes.Add((user.FcmToken, text));
+            }
+
+            await _roomRepo.AddNotificationsAsync(notifications);
+
+            var data = new Dictionary<string, string> { { "type", "room" }, { "roomId", room.Id.ToString() } };
+            foreach (var (token, text) in pushes)
+            {
+                await _pushService.SendPushNotificationAsync(token, text.Title, text.Body, data);
             }
 
             await _roomRepo.RemoveRemindersAsync(reminders);

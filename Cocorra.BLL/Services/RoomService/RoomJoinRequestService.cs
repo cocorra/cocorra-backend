@@ -217,7 +217,7 @@ public class RoomJoinRequestService : PrivateRoomServiceBase, IRoomJoinRequestSe
             return false;
 
         var admittedUser = await _userManager.FindByIdAsync(userId.ToString());
-        var notification = RoomPresentation.JoinApprovedNotification(room, userId);
+        var notification = RoomPresentation.JoinApprovedNotification(room, userId, admittedUser?.PreferredLanguage);
         await _roomRepo.AddNotificationsAsync(new List<Notification> { notification });
         await _roomRepo.SaveChangesAsync();
 

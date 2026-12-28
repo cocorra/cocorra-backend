@@ -92,7 +92,7 @@ public class SupportChatPushTests
 
         var (token, title, body, data) = harness.Sent!.Value;
         Assert.Equal("user_device_token", token);
-        Assert.Equal("Cocorra Support", title);
+        Assert.Equal("دعم كوكورا", title);
         Assert.Equal("We are looking into it.", body);
         Assert.Equal(SupportChatType, data["type"]);
         Assert.Equal(chat.Id.ToString(), data["chatId"]);

@@ -1,3 +1,4 @@
+using Cocorra.BLL.Services.NotificationService;
 using Cocorra.DAL.Enums;
 using Cocorra.DAL.Models;
 
@@ -20,16 +21,20 @@ internal static class RoomPresentation
             ? fallback
             : ResolveDisplayNameOrNull(user.FirstName, user.LastName, user.UserName, user.Email) ?? fallback;
 
-    public static Notification JoinApprovedNotification(Room room, Guid approvedUserId) => new()
+    public static Notification JoinApprovedNotification(Room room, Guid approvedUserId, string? recipientLanguage)
     {
-        UserId = approvedUserId,
-        Title = "Request Approved ✅",
-        Message = $"Your request to join the room '{room.RoomTitle}' has been approved! You can enter now.",
-        Type = NotificationType.RoomReminder,
-        ReferenceId = room.Id,
-        CreatedAt = DateTime.UtcNow,
-        IsRead = false
-    };
+        var text = NotificationTexts.JoinApproved(recipientLanguage, room.RoomTitle);
+        return new()
+        {
+            UserId = approvedUserId,
+            Title = text.Title,
+            Message = text.Body,
+            Type = NotificationType.RoomReminder,
+            ReferenceId = room.Id,
+            CreatedAt = DateTime.UtcNow,
+            IsRead = false
+        };
+    }
 
     /// <summary>Stored paths are relative to <paramref name="baseUrl"/>; absolute URLs pass through.</summary>
     public static string? BuildMediaUrl(string baseUrl, string? relativePath)

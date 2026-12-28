@@ -88,9 +88,9 @@ namespace Cocorra.BLL.Services.FriendService
                     if (existingRequest != null)
                     {
                         if (existingRequest.Status == FriendRequestStatus.Pending)
-                            return (false, (Response: BadRequest<string>("A friend request is already pending between you two."), NotificationMessage: (string?)null));
+                            return (false, (Response: BadRequest<string>("A friend request is already pending between you two."), NotificationText: (NotificationText?)null));
                         if (existingRequest.Status == FriendRequestStatus.Accepted)
-                            return (false, (Response: BadRequest<string>("You are already friends."), NotificationMessage: (string?)null));
+                            return (false, (Response: BadRequest<string>("You are already friends."), NotificationText: (NotificationText?)null));
                     }
 
                     FriendRequest request;
@@ -116,11 +116,12 @@ namespace Cocorra.BLL.Services.FriendService
                         await _friendRepo.AddAsync(request);
                     }
 
+                    var notificationText = NotificationTexts.FriendRequest(targetUser.PreferredLanguage, currentUser?.FirstName);
                     var notification = new Notification
                     {
                         UserId = targetUserId,
-                        Title = "New Friend Request",
-                        Message = $"{currentUser?.FirstName} sent you a friend request.",
+                        Title = notificationText.Title,
+                        Message = notificationText.Body,
                         Type = NotificationType.FriendRequest,
                         ReferenceId = request.Id,
                         CreatedAt = DateTime.UtcNow,
@@ -128,7 +129,7 @@ namespace Cocorra.BLL.Services.FriendService
                     };
                     await _notificationRepo.AddAsync(notification);
 
-                    return (true, (Response: Success("Friend request sent successfully."), NotificationMessage: (string?)notification.Message));
+                    return (true, (Response: Success("Friend request sent successfully."), NotificationText: (NotificationText?)notificationText));
                 });
 
                 if (!outcome.Response.Succeeded)
@@ -146,7 +147,7 @@ namespace Cocorra.BLL.Services.FriendService
                 try
                 {
                     if (!string.IsNullOrEmpty(targetUser.FcmToken))
-                        await _pushService.SendPushNotificationAsync(targetUser.FcmToken, "New Friend Request", outcome.NotificationMessage!, new Dictionary<string, string> { { "type", "general" } });
+                        await _pushService.SendPushNotificationAsync(targetUser.FcmToken, outcome.NotificationText!.Title, outcome.NotificationText.Body, new Dictionary<string, string> { { "type", "general" } });
                 }
                 catch (Exception ex)
                 {
@@ -176,30 +177,34 @@ namespace Cocorra.BLL.Services.FriendService
                     var request = await _friendRepo.GetPendingRequestAsync(senderId, currentUserId);
 
                     if (request == null)
-                        return (false, (Response: BadRequest<string>("Friend request not found or already processed."), RequestCreatedAt: default(DateTime), NotificationMessage: (string?)null));
+                        return (false, (Response: BadRequest<string>("Friend request not found or already processed."), RequestCreatedAt: default(DateTime), SenderFcmToken: (string?)null, NotificationText: (NotificationText?)null));
 
                     request.Status = accept ? FriendRequestStatus.Accepted : FriendRequestStatus.Rejected;
                     await _friendRepo.UpdateAsync(request);
 
-                    string? notificationMessage = null;
+                    string? senderFcmToken = null;
+                    NotificationText? notificationText = null;
                     if (accept)
                     {
                         var currentUser = await _userManager.FindByIdAsync(currentUserId.ToString());
+                        var senderUser = await _userManager.FindByIdAsync(senderId.ToString());
+                        senderFcmToken = senderUser?.FcmToken;
+                        notificationText = NotificationTexts.FriendAccepted(senderUser?.PreferredLanguage, currentUser?.FirstName);
+
                         var notification = new Notification
                         {
                             UserId = senderId,
-                            Title = "Friend Request Accepted",
-                            Message = $"{currentUser?.FirstName} accepted your friend request.",
+                            Title = notificationText.Title,
+                            Message = notificationText.Body,
                             Type = NotificationType.FriendAccept,
                             ReferenceId = request.Id,
                             CreatedAt = DateTime.UtcNow,
                             IsRead = false
                         };
                         await _notificationRepo.AddAsync(notification);
-                        notificationMessage = notification.Message;
                     }
 
-                    return (true, (Response: Success(accept ? "Friend request accepted." : "Friend request rejected."), RequestCreatedAt: request.CreatedAt, NotificationMessage: notificationMessage));
+                    return (true, (Response: Success(accept ? "Friend request accepted." : "Friend request rejected."), RequestCreatedAt: request.CreatedAt, SenderFcmToken: senderFcmToken, NotificationText: notificationText));
                 });
 
                 if (!outcome.Response.Succeeded)
@@ -217,9 +222,8 @@ namespace Cocorra.BLL.Services.FriendService
 
                     try
                     {
-                        var senderUser = await _userManager.FindByIdAsync(senderId.ToString());
-                        if (!string.IsNullOrEmpty(senderUser?.FcmToken))
-                            await _pushService.SendPushNotificationAsync(senderUser.FcmToken, "Friend Request Accepted", outcome.NotificationMessage!, new Dictionary<string, string> { { "type", "general" } });
+                        if (!string.IsNullOrEmpty(outcome.SenderFcmToken))
+                            await _pushService.SendPushNotificationAsync(outcome.SenderFcmToken, outcome.NotificationText!.Title, outcome.NotificationText.Body, new Dictionary<string, string> { { "type", "general" } });
                     }
                     catch (Exception ex)
                     {
