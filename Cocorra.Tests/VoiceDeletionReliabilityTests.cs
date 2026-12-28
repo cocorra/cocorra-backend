@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Amazon.S3;
 using Amazon.S3.Model;
+using Cocorra.BLL.Base;
 using Cocorra.BLL.DTOS.Auth;
 using Cocorra.BLL.Services.AdminService;
 using Cocorra.BLL.Services.AuthServices;
@@ -790,6 +791,152 @@ public class VoiceDeletionReliabilityTests : IDisposable
         Assert.Contains(authLogger.Entries, e => e.Level == LogLevel.Error && e.Message.Contains("Registration failed", StringComparison.OrdinalIgnoreCase));
     }
 
+    [Fact]
+    public async Task ReRecordVoiceAsync_SaveVoiceRefused_ReturnsFileTooLargeKeepsOldRecordingAndLeavesUserUnchanged()
+    {
+        const string oldVoicePath = "Uploads/Voices/old-voice.m4a";
+        using var conn = new SqliteConnection("DataSource=:memory:");
+        conn.Open();
+
+        using var provider = BuildIdentityServiceProvider(conn);
+        var user = await SeedUserAsync(provider, UserStatus.ReRecord, oldVoicePath);
+
+        var uploadVoiceMock = new Mock<IUploadVoice>();
+        uploadVoiceMock.Setup(v => v.SaveVoice(It.IsAny<IFormFile>())).ReturnsAsync("Error:FileTooLarge");
+        var eventTrackerMock = new Mock<IEventTracker>();
+
+        using (var scope = provider.CreateScope())
+        {
+            var authService = CreateAuthService(scope.ServiceProvider, uploadVoiceMock.Object, eventTrackerMock.Object);
+
+            var result = await authService.ReRecordVoiceAsync(user.Email!, Mock.Of<IFormFile>());
+
+            Assert.False(result.Succeeded);
+            Assert.Equal(HttpStatusCode.BadRequest, result.StatusCode);
+            Assert.Equal(ErrorCodes.FileTooLarge, result.ErrorCode);
+        }
+
+        uploadVoiceMock.Verify(
+            v => v.DeleteVoiceAsync(It.IsAny<string?>(), It.IsAny<Guid?>(), It.IsAny<string>()),
+            Times.Never);
+        eventTrackerMock.Verify(
+            t => t.Track(It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<object?>()),
+            Times.Never);
+
+        using (var verifyScope = provider.CreateScope())
+        {
+            var db = verifyScope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var persisted = await db.Users.AsNoTracking().SingleAsync(u => u.Id == user.Id);
+            Assert.Equal(oldVoicePath, persisted.VoiceVerificationPath);
+            Assert.Equal(UserStatus.ReRecord, persisted.Status);
+        }
+    }
+
+    [Fact]
+    public async Task ReRecordVoiceAsync_UserUpdateFails_DeletesOnlyNewRecordingAndLeavesUserUnchanged()
+    {
+        const string oldVoicePath = "Uploads/Voices/old-voice.m4a";
+        const string newVoicePath = "Uploads/Voices/new-voice.m4a";
+        using var conn = new SqliteConnection("DataSource=:memory:");
+        conn.Open();
+
+        using var provider = BuildIdentityServiceProvider(conn);
+        var user = await SeedUserAsync(provider, UserStatus.ReRecord, oldVoicePath);
+
+        var uploadVoiceMock = new Mock<IUploadVoice>();
+        uploadVoiceMock
+            .Setup(v => v.SaveVoice(It.IsAny<IFormFile>()))
+            .Returns(async (IFormFile _) =>
+            {
+                using var raceScope = provider.CreateScope();
+                var raceDb = raceScope.ServiceProvider.GetRequiredService<AppDbContext>();
+                await raceDb.Users
+                    .Where(u => u.Id == user.Id)
+                    .ExecuteUpdateAsync(s => s.SetProperty(u => u.ConcurrencyStamp, Guid.NewGuid().ToString()));
+                return newVoicePath;
+            });
+        var eventTrackerMock = new Mock<IEventTracker>();
+
+        using (var scope = provider.CreateScope())
+        {
+            var authService = CreateAuthService(scope.ServiceProvider, uploadVoiceMock.Object, eventTrackerMock.Object);
+
+            var result = await authService.ReRecordVoiceAsync(user.Email!, Mock.Of<IFormFile>());
+
+            Assert.False(result.Succeeded);
+            Assert.Equal(HttpStatusCode.BadRequest, result.StatusCode);
+            Assert.Equal("Failed to update voice verification.", result.Message);
+        }
+
+        uploadVoiceMock.Verify(
+            v => v.DeleteVoiceAsync(newVoicePath, user.Id, "ReRecordUpdateFailed"),
+            Times.Once);
+        uploadVoiceMock.Verify(
+            v => v.DeleteVoiceAsync(oldVoicePath, It.IsAny<Guid?>(), It.IsAny<string>()),
+            Times.Never);
+        eventTrackerMock.Verify(
+            t => t.Track(It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<object?>()),
+            Times.Never);
+
+        using (var verifyScope = provider.CreateScope())
+        {
+            var db = verifyScope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var persisted = await db.Users.AsNoTracking().SingleAsync(u => u.Id == user.Id);
+            Assert.Equal(oldVoicePath, persisted.VoiceVerificationPath);
+            Assert.Equal(UserStatus.ReRecord, persisted.Status);
+        }
+    }
+
+    [Fact]
+    public async Task ReRecordVoiceAsync_Success_PersistsNewPathAndDeletesOldOnlyAfterSave()
+    {
+        const string oldVoicePath = "Uploads/Voices/old-voice.m4a";
+        const string newVoicePath = "Uploads/Voices/new-voice.m4a";
+        using var conn = new SqliteConnection("DataSource=:memory:");
+        conn.Open();
+
+        using var provider = BuildIdentityServiceProvider(conn);
+        var user = await SeedUserAsync(provider, UserStatus.ReRecord, oldVoicePath);
+
+        var deletedCalls = new List<(string? Path, Guid? UserId, string Reason, string? PersistedPath, UserStatus PersistedStatus)>();
+        var uploadVoiceMock = new Mock<IUploadVoice>();
+        uploadVoiceMock.Setup(v => v.SaveVoice(It.IsAny<IFormFile>())).ReturnsAsync(newVoicePath);
+        uploadVoiceMock
+            .Setup(v => v.DeleteVoiceAsync(It.IsAny<string?>(), It.IsAny<Guid?>(), It.IsAny<string>()))
+            .Returns(async (string? path, Guid? userId, string reason) =>
+            {
+                using var checkScope = provider.CreateScope();
+                var checkDb = checkScope.ServiceProvider.GetRequiredService<AppDbContext>();
+                var snapshot = await checkDb.Users.AsNoTracking().SingleAsync(u => u.Id == user.Id);
+                deletedCalls.Add((path, userId, reason, snapshot.VoiceVerificationPath, snapshot.Status));
+            });
+        var eventTrackerMock = new Mock<IEventTracker>();
+
+        using (var scope = provider.CreateScope())
+        {
+            var authService = CreateAuthService(scope.ServiceProvider, uploadVoiceMock.Object, eventTrackerMock.Object);
+
+            var result = await authService.ReRecordVoiceAsync(user.Email!, Mock.Of<IFormFile>());
+
+            Assert.True(result.Succeeded, result.Message);
+            Assert.Equal(HttpStatusCode.OK, result.StatusCode);
+        }
+
+        var deleteCall = Assert.Single(deletedCalls);
+        Assert.Equal((oldVoicePath, (Guid?)user.Id, "ReRecordUpload", newVoicePath, UserStatus.Pending), deleteCall);
+        eventTrackerMock.Verify(
+            t => t.Track(EventTypes.VoiceVerificationSubmitted, user.Id, null),
+            Times.Once);
+
+        using (var verifyScope = provider.CreateScope())
+        {
+            var db = verifyScope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var persisted = await db.Users.AsNoTracking().SingleAsync(u => u.Id == user.Id);
+            Assert.Equal(newVoicePath, persisted.VoiceVerificationPath);
+            Assert.Equal(UserStatus.Pending, persisted.Status);
+        }
+    }
+
     // =========================================================================
     // Helpers
     // =========================================================================
@@ -884,6 +1031,40 @@ public class VoiceDeletionReliabilityTests : IDisposable
             NullLogger<SupportService>.Instance,
             new FakePrivateFileUrlIssuer(),
             new ConfigurationBuilder().Build());
+
+    private static AuthServices CreateAuthService(
+        IServiceProvider scopedServices,
+        IUploadVoice uploadVoice,
+        IEventTracker eventTracker)
+    {
+        var db = scopedServices.GetRequiredService<AppDbContext>();
+        var userMgr = scopedServices.GetRequiredService<UserManager<ApplicationUser>>();
+        var roleMgr = scopedServices.GetRequiredService<RoleManager<IdentityRole<Guid>>>();
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["JWTSetting:securityKey"] = "VeryLongSecretKeyForTestingJwtTokens12345!#@$",
+                ["JWTSetting:ValidIssuer"] = "CocorraTestIssuer",
+                ["JWTSetting:ValidAudience"] = "CocorraTestAudience"
+            })
+            .Build();
+        var otpCodes = new OtpCodeService(db, Options.Create(new OtpOptions { HmacKey = "test-only-otp-hmac-key-at-least-32-chars" }));
+
+        return new AuthServices(
+            userMgr,
+            roleMgr,
+            config,
+            uploadVoice,
+            new InlineEmailQueue(Mock.Of<IEmailService>(), otpCodes),
+            Mock.Of<IUploadImage>(),
+            db,
+            Mock.Of<IRoomRepository>(),
+            eventTracker,
+            Mock.Of<IBlockedDevicesService>(),
+            new OtpAttemptLimiter(new MemoryCache(new MemoryCacheOptions())),
+            otpCodes,
+            NullLogger<AuthServices>.Instance);
+    }
 
     private sealed record CapturedLogEntry(
         LogLevel Level,

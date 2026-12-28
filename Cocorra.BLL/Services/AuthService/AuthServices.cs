@@ -483,18 +483,22 @@ namespace Cocorra.BLL.Services.AuthServices
                 return BadRequest<string>("You can only re-record your voice when your status is 'ReRecord'.")
                     .WithErrorCode(ErrorCodes.ReRecordNotAllowed);
 
-            await _uploadVoice.DeleteVoiceAsync(user.VoiceVerificationPath, user.Id, "ReRecordUpload");
-
             var newVoicePath = await _uploadVoice.SaveVoice(voiceFile);
             if (newVoicePath.StartsWith("Error"))
                 return BadRequest<string>(newVoicePath).WithErrorCode(UploadErrorCodes.FromUploadResult(newVoicePath));
 
+            var replacedVoicePath = user.VoiceVerificationPath;
             user.VoiceVerificationPath = newVoicePath;
             user.Status = UserStatus.Pending;
 
             var result = await _userManager.UpdateAsync(user);
             if (!result.Succeeded)
+            {
+                await _uploadVoice.DeleteVoiceAsync(newVoicePath, user.Id, "ReRecordUpdateFailed");
                 return BadRequest<string>("Failed to update voice verification.");
+            }
+
+            await _uploadVoice.DeleteVoiceAsync(replacedVoicePath, user.Id, "ReRecordUpload");
 
             _eventTracker.Track(EventTypes.VoiceVerificationSubmitted, user.Id);
 
