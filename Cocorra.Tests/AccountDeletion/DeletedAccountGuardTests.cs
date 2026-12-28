@@ -273,7 +273,9 @@ public sealed class DeletedAccountGuardTests : IDisposable
         Assert.Equal(HttpStatusCode.NotFound, result.StatusCode);
         Assert.Equal("Target user not found.", result.Message);
         friendRepo.Verify(r => r.AddAsync(It.IsAny<FriendRequest>()), Times.Never);
-        friendRepo.Verify(r => r.BeginTransaction(), Times.Never);
+        friendRepo.Verify(
+            r => r.ExecuteInTransactionAsync(It.IsAny<Func<Task<(bool Commit, It.IsAnyType Result)>>>()),
+            Times.Never);
     }
 
     [Fact]
