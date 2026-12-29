@@ -15,6 +15,8 @@ namespace Cocorra.DAL.Models
         public int Age { get; set; }
         public DateOnly? BirthDate { get; set; }
         public string? VoiceVerificationPath { get; set; }
+        public int VoiceVerificationVersion { get; set; }
+        public DateTime? VoiceVerificationSubmittedAtUtc { get; set; }
         public string? MBTI { get; set; }
         public UserStatus Status { get; set; } = UserStatus.Pending;
         public virtual ICollection<RoomParticipant> RoomParticipations { get; set; } = new List<RoomParticipant>();

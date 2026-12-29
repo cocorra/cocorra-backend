@@ -1,12 +1,30 @@
 using Cocorra.DAL.DTOS;
 using Cocorra.DAL.DTOS.AdminDto;
+using Cocorra.DAL.Enums;
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 
 namespace Cocorra.DAL.Repository.UserRepository
 {
-    public sealed record PendingVoiceReviewRecord(Guid UserId, DateTime SubmittedAtUtc, string? VoiceVerificationPath, Cocorra.DAL.Enums.UserStatus Status = Cocorra.DAL.Enums.UserStatus.Pending);
+    public sealed record PendingVoiceReviewRecord(
+        Guid UserId,
+        DateTime SubmittedAtUtc,
+        string? VoiceVerificationPath,
+        UserStatus Status = UserStatus.Pending,
+        int VoiceVerificationVersion = 0);
+
+    public sealed record VoiceReviewTarget(
+        Guid UserId,
+        string? Email,
+        string FirstName,
+        string PreferredLanguage,
+        string? FcmToken,
+        UserStatus Status,
+        string? VoiceVerificationPath,
+        int VoiceVerificationVersion,
+        string? ConcurrencyStamp,
+        IReadOnlyList<string> Roles);
 
     public sealed record UserIdentitySummary(Guid UserId, string FullName, string? Email);
 
@@ -20,7 +38,18 @@ namespace Cocorra.DAL.Repository.UserRepository
 
         Task<(int TotalCount, List<PendingVoiceReviewRecord> Items)> GetPendingVoiceReviewsAsync(
             int pageNumber,
-            int pageSize, AccountFilters? filters = null, bool allowEmail = false);
+            int pageSize, AccountFilters? filters = null, bool allowAdminFilters = false);
+
+        Task<List<Guid>> GetPendingVoiceReviewCandidateIdsAsync(
+            AccountFilters? filters = null,
+            bool allowAdminFilters = false);
+
+        Task<List<PendingVoiceReviewRecord>> GetPendingVoiceReviewsByIdsAsync(
+            IReadOnlyCollection<Guid> userIds,
+            AccountFilters? filters = null,
+            bool allowAdminFilters = false);
+
+        Task<VoiceReviewTarget?> GetVoiceReviewTargetAsync(Guid userId);
 
         Task<Dictionary<Guid, UserIdentitySummary>> GetUserIdentitiesByIdsAsync(IEnumerable<Guid> userIds);
 

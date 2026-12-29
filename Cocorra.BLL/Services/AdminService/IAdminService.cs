@@ -7,6 +7,7 @@ using Cocorra.DAL.DTOS.AdminDto;
 using Cocorra.DAL.DTOS.StorageDto;
 using Cocorra.DAL.Enums;
 using Cocorra.DAL.Models;
+using Cocorra.DAL.Repository.UserRepository;
 
 namespace Cocorra.BLL.Services.AdminService
 {
@@ -44,6 +45,15 @@ namespace Cocorra.BLL.Services.AdminService
             IEnumerable<string> targetRoles,
             Guid actorUserId,
             bool isBulk = false);
+
+        /// <summary>
+        /// Atomically transitions a pending voice review target only while its status, recording version,
+        /// recording path, concurrency stamp, and non-protected role membership still match.
+        /// </summary>
+        Task<StatusTransitionOutcome> ApplyVoiceReviewTransitionAsync(
+            VoiceReviewTarget target,
+            UserStatus newStatus,
+            Guid actorUserId);
 
         Task<Response<BulkChangeStatusResultDto>> BulkChangeUserStatusAsync(BulkChangeStatusDto model, Guid adminId);
 

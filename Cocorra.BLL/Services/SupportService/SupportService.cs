@@ -36,6 +36,23 @@ namespace Cocorra.BLL.Services.SupportService
         private const string AdminTargetDenialMessage = "Cannot take disciplinary actions on an Admin account.";
         private const string RejectedTargetDenialMessage = "Only an Admin can take actions against a rejected account.";
         private const string AccountDeletedMessage = "User account has already been deleted.";
+        private const string ConcurrentModificationMessage = "The user's account was modified by another request. Please retry.";
+
+        private readonly record struct ReportBanOutcome(
+            bool Succeeded,
+            Response<string>? ErrorResponse,
+            string? VoicePathToDelete,
+            string? FcmTokenToNotify,
+            string PreferredLanguage,
+            DateTimeOffset LockoutEnd);
+
+        private readonly record struct ReportFinalizationRequest(
+            Report Report,
+            string OldStatus,
+            TakeReportActionDto ActionDto,
+            string NormalizedReason,
+            Guid CallerId,
+            ApplicationUser? ReportedUser);
 
         private readonly ISupportRepository _supportRepo;
         private readonly IUploadImage _uploadImage;
@@ -659,25 +676,6 @@ namespace Cocorra.BLL.Services.SupportService
             return null;
         }
 
-        private async Task TryRotateSecurityStampAsync(ApplicationUser user)
-        {
-            try
-            {
-                var stampResult = await _userManager.UpdateSecurityStampAsync(user);
-                if (stampResult is { Succeeded: false })
-                {
-                    _logger.LogWarning(
-                        "Rotating security stamp for banned user {UserId} failed: {Errors}",
-                        user.Id,
-                        string.Join(", ", stampResult.Errors.Select(e => e.Description)));
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Rotating security stamp for banned user {UserId} failed.", user.Id);
-            }
-        }
-
         public async Task<Response<string>> TakeActionOnReportAsync(
             Guid reportId, TakeReportActionDto dto, Guid callerId, bool callerIsAdmin)
         {
@@ -803,63 +801,35 @@ namespace Cocorra.BLL.Services.SupportService
 
                     if (reportedUser == null) return NotFound<string>("Reported user not found.");
 
-                    var voicePathToDelete = reportedUser.VoiceVerificationPath;
-                    var fcmTokenToNotify = reportedUser.FcmToken;
-                    var banLockoutEnd = DateTimeOffset.UtcNow.AddYears(100);
-
-                    reportedUser.Status = UserStatus.Banned;
-                    reportedUser.LockoutEnabled = true;
-                    reportedUser.LockoutEnd = banLockoutEnd;
-                    reportedUser.RefreshToken = null;
-                    reportedUser.RefreshTokenExpiryTime = DateTime.UtcNow;
-                    reportedUser.FcmToken = null;
-                    reportedUser.VoiceVerificationPath = null;
-
-                    var banUpdateError = await TryUpdateSanctionedUserAsync(reportedUser);
-                    if (banUpdateError != null)
-                        return banUpdateError;
-
-                    await TryRotateSecurityStampAsync(reportedUser);
+                    var banOutcome = await PersistReportedUserBanAsync(reportedUser);
+                    if (!banOutcome.Succeeded)
+                        return banOutcome.ErrorResponse!;
 
                     await _realTimeNotifier.ForceLogoutAsync(
-                        report.ReportedUserId.Value,
+                        reportedUser.Id,
                         "Your account has been permanently banned.",
-                        banLockoutEnd);
+                        banOutcome.LockoutEnd);
 
-                    if (!string.IsNullOrEmpty(voicePathToDelete))
+                    if (!string.IsNullOrEmpty(banOutcome.VoicePathToDelete))
                     {
-                        await _uploadVoice.DeleteVoiceAsync(voicePathToDelete, reportedUser.Id, "ReportBan");
+                        await _uploadVoice.DeleteVoiceAsync(banOutcome.VoicePathToDelete, reportedUser.Id, "ReportBan");
                     }
 
                     await _supportRepo.ReleaseActiveChatsForStaffAsync(reportedUser.Id.ToString());
 
-                    var banText = NotificationTexts.PermanentBan(reportedUser.PreferredLanguage);
-                    var banNotification = new Notification
-                    {
-                        UserId = report.ReportedUserId.Value,
-                        Title = banText.Title,
-                        Message = banText.Body,
-                        Type = NotificationType.AdminWarning,
-                        ReferenceId = report.Id,
-                        CreatedAt = DateTime.UtcNow,
-                        IsRead = false
-                    };
-                    await _notificationRepo.AddAsync(banNotification);
-
-                    if (!string.IsNullOrEmpty(fcmTokenToNotify))
-                    {
-                        var data = new Dictionary<string, string>
-                        {
-                            { "type", "account_locked" },
-                            { "lockout_end", banLockoutEnd.UtcDateTime.ToString("O") }
-                        };
-                        await _pushService.SendPushNotificationAsync(
-                            fcmTokenToNotify, "", "", data);
-                    }
-
                     report.Status = "Resolved";
                     report.StatusCode = ReportStatus.Resolved;
-                    break;
+                    await FinalizeReportActionAsync(new ReportFinalizationRequest(
+                        report,
+                        oldStatus,
+                        dto,
+                        normalizedReason,
+                        callerId,
+                        reportedUser));
+
+                    await DispatchPostBanNotificationsAsync(reportedUser.Id, report.Id, banOutcome);
+
+                    return Success($"Action '{dto.Action}' applied successfully.");
 
                 case AdminReportAction.RejectReport:
                     report.Status = "Rejected";
@@ -870,6 +840,73 @@ namespace Cocorra.BLL.Services.SupportService
                     return BadRequest<string>("Invalid action.");
             }
 
+            await FinalizeReportActionAsync(new ReportFinalizationRequest(
+                report,
+                oldStatus,
+                dto,
+                normalizedReason,
+                callerId,
+                reportedUser));
+
+            return Success($"Action '{dto.Action}' applied successfully.");
+        }
+
+        private async Task<ReportBanOutcome> PersistReportedUserBanAsync(ApplicationUser reportedUser)
+        {
+            var voicePathToDelete = reportedUser.VoiceVerificationPath;
+            var fcmTokenToNotify = reportedUser.FcmToken;
+            var preferredLanguage = reportedUser.PreferredLanguage;
+            var nowUtc = DateTime.UtcNow;
+            var banLockoutEnd = new DateTimeOffset(nowUtc, TimeSpan.Zero).AddYears(100);
+
+            ApplyReportedUserBanMutations(reportedUser, nowUtc, banLockoutEnd);
+
+            IdentityResult? updateResult;
+            try
+            {
+                updateResult = await _userManager.UpdateAsync(reportedUser);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return new ReportBanOutcome(false, Conflict<string>(ConcurrentModificationMessage), null, null, preferredLanguage, banLockoutEnd);
+            }
+
+            if (updateResult != null && updateResult.Succeeded)
+            {
+                return new ReportBanOutcome(true, null, voicePathToDelete, fcmTokenToNotify, preferredLanguage, banLockoutEnd);
+            }
+
+            var errorResponse = IsConcurrencyFailure(updateResult)
+                ? Conflict<string>(ConcurrentModificationMessage)
+                : BadRequest<string>("Failed to ban user account.");
+            return new ReportBanOutcome(false, errorResponse, null, null, preferredLanguage, banLockoutEnd);
+        }
+
+        private static void ApplyReportedUserBanMutations(
+            ApplicationUser reportedUser,
+            DateTime nowUtc,
+            DateTimeOffset banLockoutEnd)
+        {
+            // Mutate every ban field in memory so a single UpdateAsync commits atomically under one concurrency check.
+            reportedUser.Status = UserStatus.Banned;
+            reportedUser.LockoutEnabled = true;
+            reportedUser.LockoutEnd = banLockoutEnd;
+            reportedUser.RefreshToken = null;
+            reportedUser.RefreshTokenExpiryTime = nowUtc;
+            reportedUser.FcmToken = null;
+            reportedUser.VoiceVerificationPath = null;
+            reportedUser.VoiceVerificationSubmittedAtUtc = null;
+            reportedUser.VoiceVerificationVersion += 1;
+            reportedUser.SecurityStamp = Guid.NewGuid().ToString();
+        }
+
+        private static bool IsConcurrencyFailure(IdentityResult? result) =>
+            result?.Errors.Any(e =>
+                string.Equals(e.Code, nameof(IdentityErrorDescriber.ConcurrencyFailure), StringComparison.OrdinalIgnoreCase)) == true;
+
+        private async Task FinalizeReportActionAsync(ReportFinalizationRequest finalization)
+        {
+            var report = finalization.Report;
             report.UpdatedAt = DateTime.UtcNow;
 
             // AN-033: the only record of WHEN the report reached a terminal state. Without it
@@ -880,23 +917,23 @@ namespace Cocorra.BLL.Services.SupportService
 
             await RecordAuditAsync(new AuditEntry(
                 AuditActions.ReportActionTaken,
-                callerId,
+                finalization.CallerId,
                 report.ReportedUserId,
-                FormatUserDisplay(reportedUser, $"report {report.Id}"),
+                FormatUserDisplay(finalization.ReportedUser, $"report {report.Id}"),
                 new
                 {
-                    action = dto.Action.ToString(),
+                    action = finalization.ActionDto.Action.ToString(),
                     reportCategory = report.Category.ToString(),
                     outcome = report.StatusCode.ToString(),
-                    adminNote = dto.AdminNote
+                    adminNote = finalization.ActionDto.AdminNote
                 })
             {
                 Category = AuditCategories.Report,
                 EntityType = AuditEntityTypes.Report,
                 EntityId = report.Id.ToString(),
-                FromState = oldStatus,
-                ToState = dto.Action.ToString(),
-                Reason = normalizedReason
+                FromState = finalization.OldStatus,
+                ToState = finalization.ActionDto.Action.ToString(),
+                Reason = finalization.NormalizedReason
             });
 
             // AN-034: the enforcement OUTCOME. Report.Status alone cannot distinguish "we
@@ -909,13 +946,37 @@ namespace Cocorra.BLL.Services.SupportService
                     reportId = report.Id,
                     reportedRoomId = report.ReportedRoomId,
                     reportCategory = report.Category.ToString(),
-                    action = dto.Action.ToString(),
+                    action = finalization.ActionDto.Action.ToString(),
                     outcome = report.StatusCode.ToString(),
                     hoursFromReportToAction = Math.Round((DateTime.UtcNow - report.CreatedAt).TotalHours, 2)
                 });
             }
+        }
 
-            return Success($"Action '{dto.Action}' applied successfully.");
+        private async Task DispatchPostBanNotificationsAsync(Guid reportedUserId, Guid reportId, ReportBanOutcome banOutcome)
+        {
+            var banText = NotificationTexts.PermanentBan(banOutcome.PreferredLanguage);
+            await _notificationRepo.AddAsync(new Notification
+            {
+                UserId = reportedUserId,
+                Title = banText.Title,
+                Message = banText.Body,
+                Type = NotificationType.AdminWarning,
+                ReferenceId = reportId,
+                CreatedAt = DateTime.UtcNow,
+                IsRead = false
+            });
+
+            if (!string.IsNullOrEmpty(banOutcome.FcmTokenToNotify))
+            {
+                var data = new Dictionary<string, string>
+                {
+                    { "type", "account_locked" },
+                    { "lockout_end", banOutcome.LockoutEnd.UtcDateTime.ToString("O") }
+                };
+                await _pushService.SendPushNotificationAsync(
+                    banOutcome.FcmTokenToNotify, "", "", data);
+            }
         }
 
         // --- Chat Support Methods ---

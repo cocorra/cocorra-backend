@@ -127,6 +127,7 @@ namespace Cocorra.BLL.Services.AuthServices
                         return BadRequest<object>(profilePicturePath).WithErrorCode(UploadErrorCodes.FromUploadResult(profilePicturePath));
                     }
                     profilePicturePathToDelete = profilePicturePath;
+                    var submittedAtUtc = DateTime.UtcNow;
                     var user = new ApplicationUser
                     {
                         UserName = dto.Email,
@@ -137,8 +138,10 @@ namespace Cocorra.BLL.Services.AuthServices
                         BirthDate = dto.BirthDate,
                         Status = UserStatus.Pending,
                         VoiceVerificationPath = voicePath,
+                        VoiceVerificationVersion = 1,
+                        VoiceVerificationSubmittedAtUtc = submittedAtUtc,
                         EmailConfirmed = false,
-                        CreatedAt = DateTime.UtcNow,
+                        CreatedAt = submittedAtUtc,
                         ProfilePicturePath = profilePicturePath,
                         PreferredLanguage = preferredLanguage
                     };
@@ -503,6 +506,8 @@ namespace Cocorra.BLL.Services.AuthServices
 
             var replacedVoicePath = user.VoiceVerificationPath;
             user.VoiceVerificationPath = newVoicePath;
+            user.VoiceVerificationVersion += 1;
+            user.VoiceVerificationSubmittedAtUtc = DateTime.UtcNow;
             user.Status = UserStatus.Pending;
 
             var result = await _userManager.UpdateAsync(user);

@@ -517,6 +517,29 @@ public class AdminControllerTests
     }
 
     [Fact]
+    public async Task BlockDeviceAndEmail_ConcurrencyConflict_Propagates409AndDoesNotRevokeOrDisconnect()
+    {
+        var controller = CreateController(email: "admin@example.com");
+        var model = new BlockDeviceAndEmailDto { Email = "raced@example.com", Reason = "Account abuse" };
+
+        _adminServiceMock
+            .Setup(s => s.BlockDeviceAndEmailAsync(model, It.IsAny<Guid>()))
+            .ReturnsAsync(new Response<BlockDeviceAndEmailResultDto>
+            {
+                Succeeded = false,
+                StatusCode = HttpStatusCode.Conflict,
+                Message = "The user's status was modified by another request."
+            });
+
+        var result = await controller.BlockDeviceAndEmail(model);
+
+        var status = Assert.IsType<ObjectResult>(result);
+        Assert.Equal(409, status.StatusCode);
+        _revokerMock.Verify(r => r.RevokeAsync(It.IsAny<Guid>()), Times.Never);
+        _realTimeNotifierMock.VerifyNoOtherCalls();
+    }
+
+    [Fact]
     public async Task BroadcastNotification_ValidModel_CallsServiceAndReturnsOk()
     {
         var adminId = Guid.NewGuid();

@@ -360,6 +360,8 @@ namespace Cocorra.BLL.Services.AccountDeletion
                     .SetProperty(u => u.MBTI, (string?)null)
                     .SetProperty(u => u.ProfilePicturePath, (string?)null)
                     .SetProperty(u => u.VoiceVerificationPath, (string?)null)
+                    .SetProperty(u => u.VoiceVerificationVersion, u => u.VoiceVerificationVersion + 1)
+                    .SetProperty(u => u.VoiceVerificationSubmittedAtUtc, (DateTime?)null)
                     .SetProperty(u => u.FcmToken, (string?)null)
                     .SetProperty(u => u.RefreshToken, (string?)null)
                     .SetProperty(u => u.RefreshTokenExpiryTime, deletedAtUtc)

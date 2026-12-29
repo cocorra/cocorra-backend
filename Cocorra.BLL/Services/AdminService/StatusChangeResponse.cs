@@ -28,5 +28,6 @@ namespace Cocorra.BLL.Services.AdminService
         UserStatus NewStatus,
         bool ShouldRevokeSession,
         string? ErrorMessage = null,
-        bool IsConcurrencyConflict = false);
+        bool IsConcurrencyConflict = false,
+        bool IsProtectedTarget = false);
 }

@@ -42,8 +42,11 @@ namespace Cocorra.API.Controllers
             pageNumber = Math.Max(1, pageNumber);
             pageSize = Math.Clamp(pageSize, 1, MaxPageSize);
 
-            var result = await _voiceReviewService.GetPendingAsync(pageNumber, pageSize, filters,
-                filters != null && User.IsInRole(Cocorra.DAL.Models.AppRoles.Admin));
+            var result = await _voiceReviewService.GetPendingAsync(
+                pageNumber,
+                pageSize,
+                filters,
+                callerIsAdmin: User.IsInRole(Cocorra.DAL.Models.AppRoles.Admin));
             return StatusCode((int)result.StatusCode, result);
         }
 

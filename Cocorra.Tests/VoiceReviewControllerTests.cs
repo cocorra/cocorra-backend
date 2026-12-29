@@ -16,6 +16,7 @@ using Cocorra.BLL.Services.RealTimeNotifier;
 using Cocorra.BLL.Services.VoiceReviewService;
 using Cocorra.DAL.AppMetaData;
 using Cocorra.DAL.Data;
+using Cocorra.DAL.DTOS;
 using Cocorra.DAL.DTOS.StorageDto;
 using Cocorra.DAL.DTOS.VoiceReviewDto;
 using Cocorra.DAL.Enums;
@@ -37,14 +38,13 @@ public class VoiceReviewControllerTests
     private readonly Mock<IStaffConnectionRevoker> _revokerMock = new();
     private readonly Mock<IRealTimeNotifier> _realTimeNotifierMock = new();
 
-    private VoiceReviewController CreateController(Guid? reviewerId = null, IRealTimeNotifier? realTimeNotifier = null)
+    private VoiceReviewController CreateController(Guid? reviewerId = null, IRealTimeNotifier? realTimeNotifier = null, params string[] roles)
     {
+        var effectiveRoles = roles.Length > 0 ? roles : new[] { AppRoles.RecordReviewer };
         var claims = reviewerId.HasValue
-            ? new[]
-            {
-                new Claim(ClaimTypes.NameIdentifier, reviewerId.Value.ToString()),
-                new Claim(ClaimTypes.Role, AppRoles.RecordReviewer)
-            }
+            ? new[] { new Claim(ClaimTypes.NameIdentifier, reviewerId.Value.ToString()) }
+                .Concat(effectiveRoles.Select(role => new Claim(ClaimTypes.Role, role)))
+                .ToArray()
             : Array.Empty<Claim>();
 
         var principal = new ClaimsPrincipal(new ClaimsIdentity(claims, reviewerId.HasValue ? "TestAuth" : null));
@@ -118,6 +118,99 @@ public class VoiceReviewControllerTests
 
         var obj = Assert.IsType<ObjectResult>(result);
         Assert.Equal(404, obj.StatusCode);
+        Assert.Same(response, obj.Value);
+    }
+
+    [Theory]
+    [InlineData(new[] { AppRoles.RecordReviewer }, false, HttpStatusCode.Forbidden, 403)]
+    [InlineData(new[] { AppRoles.RecordReviewer, AppRoles.Moderator }, false, HttpStatusCode.Forbidden, 403)]
+    [InlineData(new[] { AppRoles.Admin }, true, HttpStatusCode.OK, 200)]
+    [InlineData(new[] { AppRoles.Admin, AppRoles.RecordReviewer }, true, HttpStatusCode.OK, 200)]
+    public async Task GetPending_WithAdminOnlyFilters_PassesCallerIsAdminAndPropagatesStatusCode(
+        string[] roles,
+        bool expectedCallerIsAdmin,
+        HttpStatusCode serviceStatus,
+        int expectedHttpStatus)
+    {
+        var filterVariants = new[]
+        {
+            new AccountFilters { Search = "SecretFirst" },
+            new AccountFilters { Status = UserStatus.ReRecord }
+        };
+
+        var controller = CreateController(Guid.NewGuid(), roles: roles);
+
+        foreach (var filters in filterVariants)
+        {
+            var response = new PagedResponse<VoiceReviewItemDto>
+            {
+                Succeeded = serviceStatus == HttpStatusCode.OK,
+                StatusCode = serviceStatus,
+                ErrorCode = serviceStatus == HttpStatusCode.Forbidden ? ErrorCodes.Forbidden : null,
+                Data = Array.Empty<VoiceReviewItemDto>(),
+                CurrentPage = 1,
+                PageSize = 20
+            };
+
+            _voiceReviewServiceMock
+                .Setup(s => s.GetPendingAsync(1, 20, filters, expectedCallerIsAdmin))
+                .ReturnsAsync(response);
+
+            var result = await controller.GetPending(1, 20, filters);
+
+            var obj = Assert.IsType<ObjectResult>(result);
+            Assert.Equal(expectedHttpStatus, obj.StatusCode);
+            Assert.Same(response, obj.Value);
+            _voiceReviewServiceMock.Verify(
+                s => s.GetPendingAsync(1, 20, filters, expectedCallerIsAdmin),
+                Times.Once);
+        }
+    }
+
+    [Theory]
+    [InlineData(new[] { AppRoles.RecordReviewer }, false)]
+    [InlineData(new[] { AppRoles.Admin }, true)]
+    public async Task GetPending_WithoutFilters_PassesCallerIsAdminAccurately(
+        string[] roles,
+        bool expectedCallerIsAdmin)
+    {
+        var response = new PagedResponse<VoiceReviewItemDto>(
+            new List<VoiceReviewItemDto>(),
+            totalCount: 0,
+            currentPage: 1,
+            pageSize: 20);
+
+        _voiceReviewServiceMock
+            .Setup(s => s.GetPendingAsync(1, 20, null, expectedCallerIsAdmin))
+            .ReturnsAsync(response);
+
+        var controller = CreateController(Guid.NewGuid(), roles: roles);
+        var result = await controller.GetPending(1, 20, null);
+
+        var obj = Assert.IsType<ObjectResult>(result);
+        Assert.Equal(200, obj.StatusCode);
+        _voiceReviewServiceMock.Verify(
+            s => s.GetPendingAsync(1, 20, null, expectedCallerIsAdmin),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task GetVoiceUrl_StaleConflict409_PropagatesConflictStatusCode()
+    {
+        var response = new Response<PrivateFileUrlDto>
+        {
+            Succeeded = false,
+            StatusCode = HttpStatusCode.Conflict,
+            ErrorCode = ErrorCodes.Conflict,
+            Message = "This voice review item is no longer pending or its recording has changed."
+        };
+        _voiceReviewServiceMock.Setup(s => s.GetVoiceUrlAsync("stale-ref")).ReturnsAsync(response);
+
+        var controller = CreateController(Guid.NewGuid());
+        var result = await controller.GetVoiceUrl("stale-ref");
+
+        var obj = Assert.IsType<ObjectResult>(result);
+        Assert.Equal(409, obj.StatusCode);
         Assert.Same(response, obj.Value);
     }
 

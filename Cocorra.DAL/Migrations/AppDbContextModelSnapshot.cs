@@ -421,6 +421,13 @@ namespace Cocorra.DAL.Migrations
                     b.Property<string>("VoiceVerificationPath")
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<DateTime?>("VoiceVerificationSubmittedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("VoiceVerificationVersion")
+                        .HasColumnType("int")
+                        .HasDefaultValue(0);
+
                     b.HasKey("Id");
 
                     b.HasIndex("CreatedAt")

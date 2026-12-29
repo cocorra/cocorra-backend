@@ -391,6 +391,11 @@ namespace Cocorra.DAL.Data
             // update would write a stale language back; Ignore ensures only ExecuteUpdate changes it.
             preferredLanguage.Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Ignore);
 
+            builder.Entity<ApplicationUser>()
+                .Property(u => u.VoiceVerificationVersion)
+                .HasDefaultValue(0)
+                .ValueGeneratedNever();
+
             // Report insights: filter by report creation date
             builder.Entity<Report>()
                 .HasIndex(r => r.CreatedAt)
