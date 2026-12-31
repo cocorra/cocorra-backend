@@ -58,7 +58,7 @@ public sealed class VoiceReviewAndRolesSqlServerTests
 {
     private const string PreviousMigration = "20261228124858_AddRoomCategories";
 
-    private static IConfiguration CreateConfiguration() =>
+    internal static IConfiguration CreateConfiguration() =>
         new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
