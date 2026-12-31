@@ -15,7 +15,7 @@ namespace Cocorra.BLL.Services.TextRooms
         private readonly ConcurrentDictionary<string, HashSet<(Guid RoomId, Guid UserId)>> _connections = new(StringComparer.Ordinal);
         private readonly ConcurrentDictionary<Guid, int> _userRoomCounts = new();
 
-        public bool AddConnection(Guid roomId, Guid userId, string connectionId)
+        public TextRoomPresenceAddition AddConnection(Guid roomId, Guid userId, string connectionId)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(connectionId);
 
@@ -32,12 +32,12 @@ namespace Cocorra.BLL.Services.TextRooms
                     wentOnline = true;
                 }
 
-                userConnections.Add(connectionId);
+                var connectionAdded = userConnections.Add(connectionId);
 
                 var connectionEntries = _connections.GetOrAdd(connectionId, static _ => new HashSet<(Guid, Guid)>());
                 connectionEntries.Add((roomId, userId));
 
-                return wentOnline;
+                return new TextRoomPresenceAddition(wentOnline, connectionAdded);
             }
         }
 

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Cocorra.BLL.Base;
@@ -8,6 +9,7 @@ using Cocorra.DAL.Data;
 using Cocorra.DAL.Models;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace Cocorra.BLL.Services.TextRooms
 {
@@ -18,7 +20,9 @@ namespace Cocorra.BLL.Services.TextRooms
         private readonly ITextRoomPresenceTracker _presence;
         private readonly ITextRoomBroadcaster _broadcaster;
         private readonly IAuditLogService _auditLog;
+        private readonly TextRoomFamilyLockProvider _familyLocks;
         private readonly TimeProvider _time;
+        private readonly ILogger<TextRoomModerationService> _logger;
 
         public TextRoomModerationService(
             AppDbContext db,
@@ -26,14 +30,18 @@ namespace Cocorra.BLL.Services.TextRooms
             ITextRoomPresenceTracker presence,
             ITextRoomBroadcaster broadcaster,
             IAuditLogService auditLog,
-            TimeProvider time)
+            TextRoomFamilyLockProvider familyLocks,
+            TimeProvider time,
+            ILogger<TextRoomModerationService> logger)
         {
             _db = db;
             _userManager = userManager;
             _presence = presence;
             _broadcaster = broadcaster;
             _auditLog = auditLog;
+            _familyLocks = familyLocks;
             _time = time;
+            _logger = logger;
         }
 
         public async Task<Response<string>> DeleteMessageAsync(long messageId, string? reason, StaffActor actor)
@@ -118,21 +126,11 @@ namespace Cocorra.BLL.Services.TextRooms
             if (TextRoomSettingsValidator.NormalizeSanctionReason(reason) is not { } trimmedReason)
                 return BadRequest<string>(TextRoomSettingsValidator.SanctionReasonError);
 
-            var participant = await _db.TextRoomParticipants
-                .FirstOrDefaultAsync(p => p.TextRoomId == roomId && p.UserId == userId);
-            if (participant is null)
-                return NotFound<string>("Participant not found in this text room.");
+            var outcome = await ExecuteKickUnderFamilyLockAsync(roomId, userId, actor);
+            if (outcome.Failure is not null)
+                return outcome.Failure;
 
-            var (targetUser, policyFailure) = await ValidateTargetUserAsync(userId, actor);
-            if (policyFailure is not null)
-                return policyFailure;
-
-            participant.IsKicked = true;
-            participant.KickedAt = _time.GetUtcNow().UtcDateTime;
-            participant.KickedById = actor.UserId;
-            await _db.SaveChangesAsync();
-
-            var connectionIds = _presence.RemoveUser(roomId, userId);
+            await BroadcastFamilyKickAsync(roomId, userId, trimmedReason, outcome.RemovedPresence!);
 
             await RecordSanctionAuditAsync(new SanctionAuditRecord(
                 AuditActions.TextRoomUserKicked,
@@ -140,16 +138,117 @@ namespace Cocorra.BLL.Services.TextRooms
                 roomId.ToString(),
                 "Kicked",
                 trimmedReason,
-                targetUser!,
+                outcome.TargetUser!,
                 actor,
                 new { roomId }));
 
-            await _broadcaster.UserKickedAsync(roomId, userId, trimmedReason, connectionIds);
-
-            if (connectionIds.Count > 0)
-                await TextRoomPresencePublisher.PublishAsync(_db, _presence, _broadcaster, roomId);
-
             return Success("User kicked.");
+        }
+
+        private async Task<KickLockOutcome> ExecuteKickUnderFamilyLockAsync(
+            Guid roomId, Guid userId, StaffActor actor)
+        {
+            var (heldGate, room) = await _familyLocks.AcquireForRoomAsync(_db, roomId);
+            if (heldGate is null)
+                return KickLockOutcome.Failed(NotFound<string>("Participant not found in this text room."));
+
+            try
+            {
+                if (room is null)
+                    return KickLockOutcome.Failed(NotFound<string>("Participant not found in this text room."));
+
+                var participant = await _db.TextRoomParticipants
+                    .FirstOrDefaultAsync(p => p.TextRoomId == roomId && p.UserId == userId);
+                if (participant is null)
+                    return KickLockOutcome.Failed(NotFound<string>("Participant not found in this text room."));
+
+                var (targetUser, policyFailure) = await ValidateTargetUserAsync(userId, actor);
+                if (policyFailure is not null)
+                    return KickLockOutcome.Failed(policyFailure);
+
+                var familyRoomIds = await TextRoomFamily.GetRoomIdsAsync(_db, TextRoomFamily.PrimaryIdOf(room));
+
+                participant.IsKicked = true;
+                participant.KickedAt = _time.GetUtcNow().UtcDateTime;
+                participant.KickedById = actor.UserId;
+                await _db.SaveChangesAsync();
+
+                var removedPresence = RemovePresenceAcrossFamily(familyRoomIds, userId);
+
+                return KickLockOutcome.Succeeded(targetUser!, removedPresence);
+            }
+            finally
+            {
+                heldGate.Release();
+            }
+        }
+
+        private List<RemovedRoomPresence> RemovePresenceAcrossFamily(
+            List<Guid> familyRoomIds, Guid userId)
+        {
+            var removed = new List<RemovedRoomPresence>();
+            foreach (var familyRoomId in familyRoomIds)
+            {
+                var connectionIds = _presence.RemoveUser(familyRoomId, userId);
+                if (connectionIds.Count > 0)
+                    removed.Add(new RemovedRoomPresence(familyRoomId, connectionIds));
+            }
+
+            return removed;
+        }
+
+        private async Task BroadcastFamilyKickAsync(
+            Guid kickedRoomId,
+            Guid userId,
+            string reason,
+            List<RemovedRoomPresence> removedPresence)
+        {
+            var kickedRoomConnections = removedPresence
+                .FirstOrDefault(entry => entry.RoomId == kickedRoomId)
+                .ConnectionIds ?? Array.Empty<string>();
+
+            await TryBroadcastUserKickedAsync(kickedRoomId, userId, reason, kickedRoomConnections);
+
+            foreach (var entry in removedPresence)
+            {
+                if (entry.RoomId != kickedRoomId)
+                    await TryBroadcastUserKickedAsync(entry.RoomId, userId, reason, entry.ConnectionIds);
+            }
+
+            foreach (var entry in removedPresence)
+                await TryPublishPresenceAsync(entry.RoomId);
+        }
+
+        private async Task TryBroadcastUserKickedAsync(
+            Guid roomId, Guid userId, string reason, IReadOnlyList<string> connectionIds)
+        {
+            try
+            {
+                await _broadcaster.UserKickedAsync(roomId, userId, reason, connectionIds);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(
+                    ex,
+                    "Failed to broadcast kick for user {UserId} in text room {RoomId}.",
+                    userId,
+                    roomId);
+            }
+        }
+
+        private async Task TryPublishPresenceAsync(Guid roomId)
+        {
+            try
+            {
+                await TextRoomPresencePublisher.PublishAsync(_db, _presence, _broadcaster, roomId);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(
+                    ex,
+                    "Failed to publish presence after kick in text room {RoomId}.",
+                    roomId);
+            }
         }
 
         private async Task<(ApplicationUser? User, Response<string>? Failure)> ValidateTargetUserAsync(
@@ -191,6 +290,23 @@ namespace Cocorra.BLL.Services.TextRooms
                 Reason = sanction.Reason,
                 ActorRole = sanction.Actor.Roles
             });
+
+        private readonly record struct KickLockOutcome(
+            ApplicationUser? TargetUser,
+            List<RemovedRoomPresence>? RemovedPresence,
+            Response<string>? Failure)
+        {
+            public static KickLockOutcome Succeeded(
+                ApplicationUser targetUser, List<RemovedRoomPresence> removedPresence) =>
+                new(targetUser, removedPresence, null);
+
+            public static KickLockOutcome Failed(Response<string> failure) =>
+                new(null, null, failure);
+        }
+
+        private readonly record struct RemovedRoomPresence(
+            Guid RoomId,
+            IReadOnlyList<string> ConnectionIds);
 
         private readonly record struct SanctionAuditRecord(
             string Action,

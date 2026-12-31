@@ -43,7 +43,10 @@ namespace Cocorra.Tests.Helpers
         public RecordingAuditLogService Audit { get; } = new();
         public Mock<IChatService> Chat { get; } = new();
 
-        public TextRoomTestHost(Action<IServiceCollection>? configure = null, string? sqlServer = null)
+        public TextRoomTestHost(
+            Action<IServiceCollection>? configure = null,
+            string? sqlServer = null,
+            Action<DbContextOptionsBuilder>? configureDb = null)
         {
             var connectionString = new SqliteConnectionStringBuilder
             {
@@ -56,9 +59,17 @@ namespace Cocorra.Tests.Helpers
             services.AddLogging();
             services.AddMemoryCache();
             if (sqlServer == null)
-                services.AddDbContext<AppDbContext>(o => o.UseSqlite(connectionString));
+                services.AddDbContext<AppDbContext>(o =>
+                {
+                    o.UseSqlite(connectionString);
+                    configureDb?.Invoke(o);
+                });
             else
-                services.AddDbContext<AppDbContext>(o => o.UseSqlServer(sqlServer));
+                services.AddDbContext<AppDbContext>(o =>
+                {
+                    o.UseSqlServer(sqlServer);
+                    configureDb?.Invoke(o);
+                });
             services.AddIdentityCore<ApplicationUser>()
                 .AddRoles<IdentityRole<Guid>>()
                 .AddEntityFrameworkStores<AppDbContext>();

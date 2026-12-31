@@ -8,6 +8,8 @@ using Cocorra.DAL.DTOS.ChatDto;
 using Cocorra.DAL.DTOS.TextRoomDto;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Cocorra.API.Hubs
 {
@@ -21,26 +23,48 @@ namespace Cocorra.API.Hubs
         private readonly ITextRoomService _textRoomService;
         private readonly ITextRoomModerationService _moderationService;
         private readonly IDirectMessageNotifier _dmNotifier;
+        private readonly ILogger<TextRoomHub> _logger;
 
         public TextRoomHub(
             ITextRoomService textRoomService,
             ITextRoomModerationService moderationService,
-            IDirectMessageNotifier dmNotifier)
+            IDirectMessageNotifier dmNotifier,
+            ILogger<TextRoomHub>? logger = null)
         {
             _textRoomService = textRoomService;
             _moderationService = moderationService;
             _dmNotifier = dmNotifier;
+            _logger = logger ?? NullLogger<TextRoomHub>.Instance;
         }
 
         public async Task<TextRoomJoinResultDto> JoinTextRoom(Guid roomId)
         {
+            var userId = RequireUserId();
             var outcome = await _textRoomService.JoinAsync(
-                roomId, RequireUserId(), Context.User.IsTextRoomStaff(), Context.ConnectionId);
+                roomId, userId, Context.User.IsTextRoomStaff(), Context.ConnectionId);
 
-            if (outcome.Status is TextRoomJoinStatus.Joined or TextRoomJoinStatus.Redirected
-                && outcome.RoomId is { } joinedRoomId)
+            if (outcome.Status is not (TextRoomJoinStatus.Joined or TextRoomJoinStatus.Redirected)
+                || outcome.RoomId is not { } joinedRoomId)
             {
-                await Groups.AddToGroupAsync(Context.ConnectionId, RoomGroup(joinedRoomId));
+                return outcome;
+            }
+
+            var groupName = RoomGroup(joinedRoomId);
+            try
+            {
+                await Groups.AddToGroupAsync(Context.ConnectionId, groupName);
+
+                // A kick can finish after JoinAsync released the family lock and before AddToGroupAsync.
+                if (await _textRoomService.IsKickedFromFamilyAsync(joinedRoomId, userId))
+                {
+                    await CleanupFailedJoinAsync(joinedRoomId, userId, groupName);
+                    return new TextRoomJoinResultDto { Status = TextRoomJoinStatus.Kicked };
+                }
+            }
+            catch
+            {
+                await CleanupFailedJoinAsync(joinedRoomId, userId, groupName);
+                throw;
             }
 
             return outcome;
@@ -48,8 +72,9 @@ namespace Cocorra.API.Hubs
 
         public async Task LeaveTextRoom(Guid roomId)
         {
-            await _textRoomService.LeaveAsync(roomId, RequireUserId(), Context.ConnectionId);
+            var userId = RequireUserId();
             await Groups.RemoveFromGroupAsync(Context.ConnectionId, RoomGroup(roomId));
+            await _textRoomService.LeaveAsync(roomId, userId, Context.ConnectionId);
         }
 
         public Task<SendTextRoomMessageResultDto> SendTextRoomMessage(Guid roomId, string content) =>
@@ -85,6 +110,35 @@ namespace Cocorra.API.Hubs
         {
             await _textRoomService.DisconnectAsync(Context.ConnectionId);
             await base.OnDisconnectedAsync(exception);
+        }
+
+        private async Task CleanupFailedJoinAsync(Guid joinedRoomId, Guid userId, string groupName)
+        {
+            try
+            {
+                await Groups.RemoveFromGroupAsync(Context.ConnectionId, groupName);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(
+                    ex,
+                    "Failed to remove connection {ConnectionId} from group {GroupName} during join cleanup.",
+                    Context.ConnectionId,
+                    groupName);
+            }
+
+            try
+            {
+                await _textRoomService.LeaveAsync(joinedRoomId, userId, Context.ConnectionId);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(
+                    ex,
+                    "Failed to clean up presence for user {UserId} in room {RoomId} during join cleanup.",
+                    userId,
+                    joinedRoomId);
+            }
         }
 
         private Guid RequireUserId()

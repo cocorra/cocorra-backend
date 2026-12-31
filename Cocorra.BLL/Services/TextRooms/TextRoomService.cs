@@ -112,45 +112,57 @@ namespace Cocorra.BLL.Services.TextRooms
         public async Task<TextRoomJoinResultDto> JoinAsync(
             Guid roomId, Guid userId, bool viewerIsStaff, string connectionId)
         {
-            var heldGate = _familyLocks.ForFamily(roomId);
-            await heldGate.WaitAsync();
+            var (heldGate, room) = await _familyLocks.AcquireForRoomAsync(_db, roomId);
+            if (heldGate is null)
+                return JoinOutcome(TextRoomJoinStatus.NotFound);
+
+            LockedJoinOutcome lockedJoin;
             try
             {
-                var room = await _db.TextRooms
-                    .AsNoTracking()
-                    .FirstOrDefaultAsync(r => r.Id == roomId);
-
-                if (room is { ParentRoomId: { } parentId } && parentId != roomId)
-                {
-                    // Hand off to the primary family gate without holding two gates at once,
-                    // preventing deadlocks when callers target primary and overflow simultaneously.
-                    heldGate.Release();
-                    heldGate = null;
-
-                    var primaryGate = _familyLocks.ForFamily(parentId);
-                    await primaryGate.WaitAsync();
-                    heldGate = primaryGate;
-
-                    room = await _db.TextRooms
-                        .AsNoTracking()
-                        .FirstOrDefaultAsync(r => r.Id == roomId);
-                }
-
-                var join = await JoinUnderFamilyLockAsync(room, userId, viewerIsStaff, connectionId);
-                heldGate.Release();
-                heldGate = null;
-
-                if (join.SpawnedOverflow)
-                    await _broadcaster.RoomListChangedAsync();
-                if (join.UserWentOnline && join.Outcome.RoomId is { } joinedRoomId)
-                    await BroadcastPresenceAsync(joinedRoomId);
-
-                return join.Outcome;
+                lockedJoin = await JoinUnderFamilyLockAsync(room, userId, viewerIsStaff, connectionId);
             }
             finally
             {
-                heldGate?.Release();
+                heldGate.Release();
             }
+
+            if (lockedJoin.FailureStatus.HasValue)
+                return JoinOutcome(lockedJoin.FailureStatus.Value);
+
+            var targetRoomId = lockedJoin.Placement.TargetRoom!.Id;
+            TextRoomJoinResultDto outcome;
+            try
+            {
+                outcome = await BuildJoinedResultAsync(
+                    lockedJoin.Placement, lockedJoin.Participant!, lockedJoin.Context);
+            }
+            catch
+            {
+                if (lockedJoin.ConnectionAdded)
+                    _presence.RemoveConnectionFromRoom(targetRoomId, connectionId);
+                throw;
+            }
+
+            if (lockedJoin.Placement.SpawnedOverflow)
+                await TryBroadcastRoomListChangedAsync();
+            if (lockedJoin.UserWentOnline)
+                await TryBroadcastPresenceAsync(targetRoomId);
+
+            return outcome;
+        }
+
+        public async Task<bool> IsKickedFromFamilyAsync(Guid roomId, Guid userId)
+        {
+            var room = await _db.TextRooms
+                .AsNoTracking()
+                .Where(r => r.Id == roomId)
+                .Select(r => new { r.Id, r.ParentRoomId })
+                .FirstOrDefaultAsync();
+
+            if (room is null)
+                return false;
+
+            return await TextRoomFamily.IsUserKickedAsync(_db, room.ParentRoomId ?? room.Id, userId);
         }
 
         public async Task LeaveAsync(Guid roomId, Guid userId, string connectionId)
@@ -192,23 +204,51 @@ namespace Cocorra.BLL.Services.TextRooms
         private Task BroadcastPresenceAsync(Guid roomId) =>
             TextRoomPresencePublisher.PublishAsync(_db, _presence, _broadcaster, roomId);
 
+        private async Task TryBroadcastRoomListChangedAsync()
+        {
+            try
+            {
+                await _broadcaster.RoomListChangedAsync();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to broadcast text room list change after join.");
+            }
+        }
+
+        private async Task TryBroadcastPresenceAsync(Guid roomId)
+        {
+            try
+            {
+                await BroadcastPresenceAsync(roomId);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to broadcast presence after join in text room {RoomId}.", roomId);
+            }
+        }
+
         public async Task<Response<List<TextRoomMessageDto>>> GetMessagesAsync(
             Guid roomId, Guid userId, long? beforeId, int limit)
         {
             var room = await _db.TextRooms
                 .AsNoTracking()
                 .Where(r => r.Id == roomId)
-                .Select(r => new { r.Id, r.HistoryClearedAt })
+                .Select(r => new { r.Id, r.ParentRoomId, r.HistoryClearedAt })
                 .FirstOrDefaultAsync();
 
             if (room is null)
                 return NotFound<List<TextRoomMessageDto>>("Text room not found.");
 
-            var participant = await _db.TextRoomParticipants
-                .AsNoTracking()
-                .FirstOrDefaultAsync(p => p.TextRoomId == roomId && p.UserId == userId);
+            var primaryId = room.ParentRoomId ?? room.Id;
+            if (await TextRoomFamily.IsUserKickedAsync(_db, primaryId, userId))
+                return Forbidden<List<TextRoomMessageDto>>("You must be a member of this text room to view messages.");
 
-            if (participant is null || participant.IsKicked)
+            var isMember = await _db.TextRoomParticipants
+                .AsNoTracking()
+                .AnyAsync(p => p.TextRoomId == roomId && p.UserId == userId);
+
+            if (!isMember)
                 return Forbidden<List<TextRoomMessageDto>>("You must be a member of this text room to view messages.");
 
             var clampedLimit = Math.Clamp(limit, 1, TextRoomLimits.HistoryPageMax);
@@ -247,6 +287,10 @@ namespace Cocorra.BLL.Services.TextRooms
             if (room.Status != TextRoomStatus.Active)
                 return Forbidden<MessageDto>("This text room is not active.");
 
+            var primaryId = TextRoomFamily.PrimaryIdOf(room);
+            if (await TextRoomFamily.IsAnyUserKickedAsync(_db, primaryId, senderId, targetUserId))
+                return Forbidden<MessageDto>("Both users must be active participants of this text room.");
+
             var expectedParticipants = senderId == targetUserId ? 1 : 2;
             var activeParticipantCount = await _db.TextRoomParticipants
                 .AsNoTracking()
@@ -280,34 +324,31 @@ namespace Cocorra.BLL.Services.TextRooms
             return null;
         }
 
-        private async Task<JoinAttempt> JoinUnderFamilyLockAsync(
+        private async Task<LockedJoinOutcome> JoinUnderFamilyLockAsync(
             TextRoom? room, Guid userId, bool viewerIsStaff, string connectionId)
         {
             var statusFailure = CheckRoomJoinable(room);
             if (statusFailure.HasValue)
-                return JoinAttempt.Failed(statusFailure.Value);
+                return LockedJoinOutcome.Failed(statusFailure.Value);
 
-            var existing = await _db.TextRoomParticipants
-                .AsNoTracking()
-                .FirstOrDefaultAsync(p => p.TextRoomId == room!.Id && p.UserId == userId);
-
-            if (existing is { IsKicked: true })
-                return JoinAttempt.Failed(TextRoomJoinStatus.Kicked);
+            var primaryId = TextRoomFamily.PrimaryIdOf(room!);
+            if (await TextRoomFamily.IsUserKickedAsync(_db, primaryId, userId))
+                return LockedJoinOutcome.Failed(TextRoomJoinStatus.Kicked);
 
             var now = _time.GetUtcNow().UtcDateTime;
             var joinContext = new JoinContext(room!, userId, viewerIsStaff, now);
             var placement = await ResolvePlacementUnderLockAsync(joinContext);
             if (placement.FailureStatus.HasValue)
-                return JoinAttempt.Failed(placement.FailureStatus.Value);
+                return LockedJoinOutcome.Failed(placement.FailureStatus.Value);
 
             var targetRoom = placement.TargetRoom!;
             var participant = await UpsertParticipantAsync(targetRoom.Id, userId, now);
             if (participant.IsKicked)
-                return JoinAttempt.Failed(TextRoomJoinStatus.Kicked);
+                return LockedJoinOutcome.Failed(TextRoomJoinStatus.Kicked);
 
-            var wentOnline = _presence.AddConnection(targetRoom.Id, userId, connectionId);
-            var joinResult = await BuildJoinedResultAsync(placement, participant, joinContext);
-            return new JoinAttempt(joinResult, placement.SpawnedOverflow, wentOnline);
+            var addition = _presence.AddConnection(targetRoom.Id, userId, connectionId);
+            return LockedJoinOutcome.Succeeded(
+                placement, participant, joinContext, addition.UserWentOnline, addition.ConnectionAdded);
         }
 
         private async Task<PlacementDecision> ResolvePlacementUnderLockAsync(JoinContext context)
@@ -325,14 +366,14 @@ namespace Cocorra.BLL.Services.TextRooms
             if (!requestedRoom.Settings.AutoOverflowEnabled)
                 return PlacementDecision.Failed(TextRoomJoinStatus.Full);
 
-            var primaryId = requestedRoom.ParentRoomId ?? requestedRoom.Id;
+            var primaryId = TextRoomFamily.PrimaryIdOf(requestedRoom);
             var family = await _db.TextRooms
                 .AsNoTracking()
                 .Where(r => (r.Id == primaryId || r.ParentRoomId == primaryId) && r.Status == TextRoomStatus.Active)
                 .OrderBy(r => r.OverflowIndex)
                 .ToListAsync();
 
-            var available = await FindAvailableFamilyRoomAsync(family, context.UserId);
+            var available = FindAvailableFamilyRoom(family, context.UserId);
             if (available is not null)
             {
                 return PlacementDecision.ForRoom(
@@ -342,20 +383,10 @@ namespace Cocorra.BLL.Services.TextRooms
             return await TrySpawnOverflowRoomAsync(family, context, primaryId);
         }
 
-        private async Task<TextRoom?> FindAvailableFamilyRoomAsync(List<TextRoom> family, Guid userId)
+        private TextRoom? FindAvailableFamilyRoom(List<TextRoom> family, Guid userId)
         {
-            var familyIds = family.Select(r => r.Id).ToList();
-            var kickedRoomIds = await _db.TextRoomParticipants
-                .AsNoTracking()
-                .Where(p => familyIds.Contains(p.TextRoomId) && p.UserId == userId && p.IsKicked)
-                .Select(p => p.TextRoomId)
-                .ToHashSetAsync();
-
             foreach (var candidate in family)
             {
-                if (kickedRoomIds.Contains(candidate.Id))
-                    continue;
-
                 var candidateTrigger = CapacityTrigger(candidate.Settings);
                 if (!candidateTrigger.HasValue
                     || _presence.IsOnline(candidate.Id, userId)
@@ -502,11 +533,18 @@ namespace Cocorra.BLL.Services.TextRooms
             if (room.Status != TextRoomStatus.Active)
                 return (null, null, SendFailure(SendTextRoomMessageStatus.Closed, "This text room is closed."));
 
+            var primaryId = TextRoomFamily.PrimaryIdOf(room);
+            if (await TextRoomFamily.IsUserKickedAsync(_db, primaryId, userId)
+                || !_presence.IsOnline(roomId, userId))
+            {
+                return (null, null, SendFailure(SendTextRoomMessageStatus.NotMember, "You must be an active member of this room."));
+            }
+
             var participant = await _db.TextRoomParticipants
                 .AsNoTracking()
                 .FirstOrDefaultAsync(p => p.TextRoomId == roomId && p.UserId == userId);
 
-            if (!_presence.IsOnline(roomId, userId) || participant is null || participant.IsKicked)
+            if (participant is null || participant.IsKicked)
                 return (null, null, SendFailure(SendTextRoomMessageStatus.NotMember, "You must be an active member of this room."));
 
             if (participant.MutedUntil.HasValue && participant.MutedUntil.Value > now)
@@ -690,10 +728,24 @@ namespace Cocorra.BLL.Services.TextRooms
             Error = error
         };
 
-        private readonly record struct JoinAttempt(
-            TextRoomJoinResultDto Outcome, bool SpawnedOverflow, bool UserWentOnline)
+        private readonly record struct LockedJoinOutcome(
+            TextRoomJoinStatus? FailureStatus,
+            PlacementDecision Placement,
+            TextRoomParticipant? Participant,
+            JoinContext Context,
+            bool UserWentOnline,
+            bool ConnectionAdded)
         {
-            public static JoinAttempt Failed(TextRoomJoinStatus status) => new(JoinOutcome(status), false, false);
+            public static LockedJoinOutcome Failed(TextRoomJoinStatus status) =>
+                new(status, default, null, default, false, false);
+
+            public static LockedJoinOutcome Succeeded(
+                PlacementDecision placement,
+                TextRoomParticipant participant,
+                JoinContext context,
+                bool userWentOnline,
+                bool connectionAdded) =>
+                new(null, placement, participant, context, userWentOnline, connectionAdded);
         }
 
         private readonly record struct JoinContext(

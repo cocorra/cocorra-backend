@@ -13,8 +13,8 @@ namespace Cocorra.BLL.Services.TextRooms
     /// </summary>
     public interface ITextRoomPresenceTracker
     {
-        /// <summary>True when the user was not online in the room before this connection.</summary>
-        bool AddConnection(Guid roomId, Guid userId, string connectionId);
+        /// <summary>Reports whether the user came online and whether this connection was newly registered.</summary>
+        TextRoomPresenceAddition AddConnection(Guid roomId, Guid userId, string connectionId);
 
         /// <summary>Every room the connection was in, with whether the user went offline there.</summary>
         IReadOnlyList<TextRoomPresenceChange> RemoveConnection(string connectionId);
@@ -32,6 +32,8 @@ namespace Cocorra.BLL.Services.TextRooms
         /// <summary>Distinct users online in any room.</summary>
         int GetGlobalOnlineUserCount();
     }
+
+    public readonly record struct TextRoomPresenceAddition(bool UserWentOnline, bool ConnectionAdded);
 
     public sealed record TextRoomPresenceChange(Guid RoomId, Guid UserId, bool UserWentOffline);
 
