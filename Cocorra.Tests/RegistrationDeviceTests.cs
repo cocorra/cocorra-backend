@@ -431,6 +431,7 @@ public class RegistrationDeviceTests : IDisposable
     {
         var dto = CreateValidRegisterDto();
         var userExistedBeforeRollback = false;
+        var deviceLogger = new RecordingLogger<BlockedDevicesService>();
 
         using (var scope = _services.CreateScope())
         {
@@ -446,7 +447,12 @@ public class RegistrationDeviceTests : IDisposable
                 scope.ServiceProvider.GetRequiredService<ILogger<UserManager<ApplicationUser>>>(),
                 existsInTransaction => userExistedBeforeRollback = existsInTransaction);
 
-            var authService = CreateAuthService(scope.ServiceProvider, userManager: failingUserManager);
+            var authService = CreateAuthService(
+                scope.ServiceProvider,
+                blockedDevicesService: new BlockedDevicesService(
+                    new BlockedDevicesRepository(scope.ServiceProvider.GetRequiredService<AppDbContext>()),
+                    deviceLogger),
+                userManager: failingUserManager);
             var response = await authService.RegisterAsync(dto, CreateDevice(id: "rollback-phone"));
 
             Assert.False(response.Succeeded);
@@ -454,6 +460,8 @@ public class RegistrationDeviceTests : IDisposable
         }
 
         Assert.True(userExistedBeforeRollback);
+        // The foreign key alone keeps the table empty; an attempted write would still log a warning.
+        Assert.Empty(deviceLogger.Entries);
 
         using var verifyScope = _services.CreateScope();
         var verifyDb = verifyScope.ServiceProvider.GetRequiredService<AppDbContext>();
