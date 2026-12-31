@@ -1,12 +1,14 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Cocorra.BLL.Base;
 using Cocorra.BLL.Services.AuditLogs;
 using Cocorra.BLL.Services.Auth;
 using Cocorra.BLL.Services.Email;
 using Cocorra.BLL.Services.EventTracking;
+using Cocorra.BLL.Services.LiveKit;
 using Cocorra.BLL.Services.RealTimeNotifier;
 using Cocorra.BLL.Services.RoomService;
 using Cocorra.BLL.Services.Upload;
@@ -37,10 +39,12 @@ namespace Cocorra.BLL.Services.AccountDeletion
         public const string ConcurrentChangeMessage = "Your account changed while it was being deleted. Please try again.";
         public const string SuccessMessage = "Account deleted successfully.";
         public const string SessionTerminationReason = "AccountDeleted";
+        public static readonly TimeSpan DefaultLiveKitRemovalTimeout = TimeSpan.FromSeconds(5);
 
         private readonly UserManager<ApplicationUser> _userManager;
         private readonly AppDbContext _context;
         private readonly IRoomService _roomService;
+        private readonly ILiveKitService _liveKitService;
         private readonly IUploadVoice _uploadVoice;
         private readonly IUploadImage _uploadImage;
         private readonly IEmailQueue _emailQueue;
@@ -50,11 +54,13 @@ namespace Cocorra.BLL.Services.AccountDeletion
         private readonly IConfiguration _configuration;
         private readonly TimeProvider _time;
         private readonly ILogger<AccountDeletionService> _logger;
+        private readonly TimeSpan _liveKitRemovalTimeout;
 
         public AccountDeletionService(
             UserManager<ApplicationUser> userManager,
             AppDbContext context,
             IRoomService roomService,
+            ILiveKitService liveKitService,
             IUploadVoice uploadVoice,
             IUploadImage uploadImage,
             IEmailQueue emailQueue,
@@ -63,11 +69,13 @@ namespace Cocorra.BLL.Services.AccountDeletion
             IUserSessionTerminator sessionTerminator,
             IConfiguration configuration,
             TimeProvider time,
-            ILogger<AccountDeletionService>? logger = null)
+            ILogger<AccountDeletionService>? logger = null,
+            TimeSpan? liveKitRemovalTimeout = null)
         {
             _userManager = userManager;
             _context = context;
             _roomService = roomService;
+            _liveKitService = liveKitService;
             _uploadVoice = uploadVoice;
             _uploadImage = uploadImage;
             _emailQueue = emailQueue;
@@ -77,6 +85,7 @@ namespace Cocorra.BLL.Services.AccountDeletion
             _configuration = configuration;
             _time = time;
             _logger = logger ?? NullLogger<AccountDeletionService>.Instance;
+            _liveKitRemovalTimeout = liveKitRemovalTimeout ?? DefaultLiveKitRemovalTimeout;
         }
 
         public async Task<Response<string>> DeleteOwnAccountAsync(Guid userId)
@@ -169,8 +178,12 @@ namespace Cocorra.BLL.Services.AccountDeletion
             }
 
             var participatingRoomIds = await _context.RoomParticipants
-                .Where(p => p.UserId == userId && p.Room != null && p.Room.Status == RoomStatus.Live)
+                .Where(p => p.UserId == userId
+                    && p.Status == ParticipantStatus.Active
+                    && p.Room != null
+                    && p.Room.Status == RoomStatus.Live)
                 .Select(p => p.RoomId)
+                .Distinct()
                 .ToListAsync();
 
             foreach (var roomId in participatingRoomIds)
@@ -183,11 +196,45 @@ namespace Cocorra.BLL.Services.AccountDeletion
                 {
                     _logger.LogWarning(ex, "Leaving room {RoomId} for deleted user {UserId} failed.", roomId, userId);
                 }
+
+                await RemoveFromLiveKitBestEffortAsync(roomId, userId);
             }
 
             // EndRoomAsync and the cleanup load entities on this scoped context; the bulk
             // statements below bypass the tracker, so nothing stale may be saved afterwards.
             _context.ChangeTracker.Clear();
+        }
+
+        private async Task RemoveFromLiveKitBestEffortAsync(Guid roomId, Guid userId)
+        {
+            Task? removal = null;
+            try
+            {
+                removal = _liveKitService.RemoveParticipantAsync(roomId, userId);
+                await removal.WaitAsync(_liveKitRemovalTimeout, _time);
+            }
+            catch (TimeoutException ex) when (removal != null)
+            {
+                _logger.LogWarning(ex, "Removing deleted user {UserId} from LiveKit room {RoomId} timed out.", userId, roomId);
+                ObserveLateLiveKitFault(removal, roomId, userId);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Removing deleted user {UserId} from LiveKit room {RoomId} failed.", userId, roomId);
+            }
+        }
+
+        private void ObserveLateLiveKitFault(Task removal, Guid roomId, Guid userId)
+        {
+            _ = removal.ContinueWith(
+                t => _logger.LogWarning(
+                    t.Exception?.GetBaseException(),
+                    "Timed-out LiveKit removal for deleted user {UserId} in room {RoomId} faulted later.",
+                    userId,
+                    roomId),
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
         }
 
         private async Task<Response<string>> ScrubInTransactionAsync(Guid userId, UserStatus previousStatus, DateTime deletedAtUtc)

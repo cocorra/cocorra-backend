@@ -59,6 +59,8 @@ namespace Cocorra.API.Hubs
                     }
                 }
 
+                UserConnectionRegistry.Untrack(connectionId);
+
                 try
                 {
                     context.Abort();

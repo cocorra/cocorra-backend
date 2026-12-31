@@ -544,7 +544,8 @@ builder.Services.AddAuthentication(options =>
         OnTokenValidated = async context =>
         {
             var userManager = context.HttpContext.RequestServices.GetRequiredService<UserManager<ApplicationUser>>();
-            var rejection = await Cocorra.API.Authorization.TokenSessionValidator.GetRejectionReasonAsync(userManager, context.Principal);
+            var rejection = await Cocorra.API.Authorization.TokenSessionValidator.GetRejectionReasonAsync(
+                userManager, context.Principal, context.HttpContext.Request.Path);
             if (rejection != null)
                 context.Fail(rejection);
         }

@@ -157,4 +157,17 @@ public class StaffConnectionRevokerTests
         groupsMock.Verify(g => g.RemoveFromGroupAsync(It.IsAny<string>(), It.IsAny<string>(), default), Times.Never);
         contextMock.Verify(c => c.Abort(), Times.Never);
     }
+
+    [Fact]
+    public async Task RevokeAsync_UntracksConnectionFromUserConnectionRegistry_SoLaterTakeConnectionsDoesNotDoubleAbort()
+    {
+        var userId = Guid.NewGuid();
+        var (_, contextMock, _) = await ConnectUserAsync(userId, AppRoles.Admin);
+        var (revoker, _) = CreateRevoker();
+
+        await revoker.RevokeAsync(userId);
+
+        contextMock.Verify(c => c.Abort(), Times.Once);
+        Assert.Empty(UserConnectionRegistry.TakeConnections(userId));
+    }
 }

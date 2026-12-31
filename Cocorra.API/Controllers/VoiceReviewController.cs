@@ -4,9 +4,11 @@ using System.Security.Claims;
 using System.Threading.Tasks;
 using Cocorra.API.Authorization;
 using Cocorra.API.Hubs;
+using Cocorra.BLL.Services.RealTimeNotifier;
 using Cocorra.BLL.Services.VoiceReviewService;
 using Cocorra.DAL.AppMetaData;
 using Cocorra.DAL.DTOS.VoiceReviewDto;
+using Cocorra.DAL.Enums;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -20,13 +22,16 @@ namespace Cocorra.API.Controllers
 
         private readonly IVoiceReviewService _voiceReviewService;
         private readonly IStaffConnectionRevoker _staffConnectionRevoker;
+        private readonly IRealTimeNotifier _realTimeNotifier;
 
         public VoiceReviewController(
             IVoiceReviewService voiceReviewService,
-            IStaffConnectionRevoker staffConnectionRevoker)
+            IStaffConnectionRevoker staffConnectionRevoker,
+            IRealTimeNotifier realTimeNotifier)
         {
             _voiceReviewService = voiceReviewService;
             _staffConnectionRevoker = staffConnectionRevoker;
+            _realTimeNotifier = realTimeNotifier;
         }
 
         [HttpGet(Router.AdminRouting.VoiceReviewsPending)]
@@ -65,7 +70,16 @@ namespace Cocorra.API.Controllers
 
             if (result.RevokedUserId.HasValue)
             {
-                await _staffConnectionRevoker.RevokeAsync(result.RevokedUserId.Value);
+                if (model.Decision == UserStatus.Rejected)
+                {
+                    await _realTimeNotifier.ForceDisconnectAsync(
+                        result.RevokedUserId.Value,
+                        SessionTerminationReasons.AccountRejected);
+                }
+                else
+                {
+                    await _staffConnectionRevoker.RevokeAsync(result.RevokedUserId.Value);
+                }
             }
 
             return Ok(result);

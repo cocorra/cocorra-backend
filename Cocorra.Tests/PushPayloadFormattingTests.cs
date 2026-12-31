@@ -199,9 +199,7 @@ public class PushPayloadFormattingTests
         var mutedUser = new ApplicationUser { Id = reportedUserId, FcmToken = "muted_device_token" };
         userManagerMock.Setup(m => m.FindByIdAsync(reportedUserId.ToString())).ReturnsAsync(mutedUser);
         userManagerMock.Setup(m => m.GetRolesAsync(mutedUser)).ReturnsAsync(new List<string> { AppRoles.User });
-        userManagerMock.Setup(m => m.SetLockoutEnabledAsync(mutedUser, true)).ReturnsAsync(IdentityResult.Success);
-        userManagerMock.Setup(m => m.SetLockoutEndDateAsync(mutedUser, It.IsAny<DateTimeOffset?>()))
-            .ReturnsAsync(IdentityResult.Success);
+        userManagerMock.Setup(m => m.UpdateAsync(mutedUser)).ReturnsAsync(IdentityResult.Success);
 
         var pushServiceMock = new Mock<IPushNotificationService>();
 

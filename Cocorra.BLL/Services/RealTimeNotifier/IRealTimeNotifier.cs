@@ -3,6 +3,12 @@ using System.Threading.Tasks;
 
 namespace Cocorra.BLL.Services.RealTimeNotifier
 {
+    public static class SessionTerminationReasons
+    {
+        public const string AccountBanned = "Your account has been banned.";
+        public const string AccountRejected = "Your account has been rejected.";
+    }
+
     /// <summary>
     /// Abstraction for broadcasting real-time events to connected clients.
     /// Decouples the BLL from SignalR hub implementations in the API layer.
@@ -10,10 +16,17 @@ namespace Cocorra.BLL.Services.RealTimeNotifier
     public interface IRealTimeNotifier
     {
         /// <summary>
-        /// Sends a ForceLogout event to a specific user, causing the client to
-        /// disconnect from rooms and clear the session immediately.
+        /// Sends a ForceLogout event to a specific user, revokes staff hub groups,
+        /// removes them from live room audio, and aborts all tracked hub connections.
         /// </summary>
         Task ForceLogoutAsync(Guid userId, string reason, DateTimeOffset? lockoutEnd = null);
+
+        /// <summary>
+        /// Sends a ForceDisconnect event to a rejected user (who has no lockout), revokes
+        /// staff hub groups, removes them from live room audio, and aborts all tracked hub
+        /// connections.
+        /// </summary>
+        Task ForceDisconnectAsync(Guid userId, string reason);
 
         /// <summary>
         /// Tells everyone still in a room that it has ended. Used by

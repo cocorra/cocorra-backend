@@ -6,13 +6,13 @@ using System.Threading.Tasks;
 using Cocorra.API.Authorization;
 using Cocorra.API.Hubs;
 using Cocorra.BLL.Services.AdminService;
+using Cocorra.BLL.Services.RealTimeNotifier;
 using Cocorra.DAL.AppMetaData;
 using Cocorra.DAL.DTOS.AdminDto;
 using Cocorra.DAL.Enums;
 using Cocorra.DAL.Models;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.AspNetCore.SignalR;
 
 namespace Cocorra.API.Controllers
 {
@@ -21,16 +21,16 @@ namespace Cocorra.API.Controllers
     public class AdminController : ControllerBase
     {
         private readonly IAdminService _adminService;
-        private readonly IHubContext<RoomHub> _roomHubContext;
+        private readonly IRealTimeNotifier _realTimeNotifier;
         private readonly IStaffConnectionRevoker _staffConnectionRevoker;
 
         public AdminController(
             IAdminService adminService,
-            IHubContext<RoomHub> roomHubContext,
+            IRealTimeNotifier realTimeNotifier,
             IStaffConnectionRevoker staffConnectionRevoker)
         {
             _adminService = adminService;
-            _roomHubContext = roomHubContext;
+            _realTimeNotifier = realTimeNotifier;
             _staffConnectionRevoker = staffConnectionRevoker;
         }
 
@@ -100,18 +100,7 @@ namespace Cocorra.API.Controllers
             if (!result.Succeeded)
                 return StatusCode((int)result.StatusCode, result);
 
-            if (newStatus is UserStatus.Banned or UserStatus.Rejected)
-            {
-                var disconnectReason = newStatus == UserStatus.Banned
-                    ? "Your account has been banned."
-                    : "Your account has been rejected.";
-                await DisconnectUserFromRoomHubAsync(id, disconnectReason);
-            }
-
-            if (result.SessionRevoked)
-            {
-                await _staffConnectionRevoker.RevokeAsync(id);
-            }
+            await TerminateUserSessionAsync(id, newStatus, result.SessionRevoked);
 
             return Ok(result);
         }
@@ -130,21 +119,12 @@ namespace Cocorra.API.Controllers
                 return StatusCode((int)result.StatusCode, result);
 
             var succeededItems = result.Data!.Results.Where(r => r.Succeeded).ToList();
-            if (model.NewStatus is UserStatus.Banned or UserStatus.Rejected)
+            if (model.NewStatus is { } bulkStatus)
             {
-                var disconnectReason = model.NewStatus == UserStatus.Banned
-                    ? "Your account has been banned."
-                    : "Your account has been rejected.";
-
                 foreach (var item in succeededItems)
                 {
-                    await DisconnectUserFromRoomHubAsync(item.UserId, disconnectReason);
+                    await TerminateUserSessionAsync(item.UserId, bulkStatus, item.SessionRevoked);
                 }
-            }
-
-            foreach (var item in succeededItems.Where(r => r.SessionRevoked))
-            {
-                await _staffConnectionRevoker.RevokeAsync(item.UserId);
             }
 
             return Ok(result);
@@ -180,8 +160,10 @@ namespace Cocorra.API.Controllers
                 return StatusCode((int)result.StatusCode, result);
 
             var bannedUserId = result.Data!.UserId;
-            await DisconnectUserFromRoomHubAsync(bannedUserId, "Your account has been banned.");
-            await _staffConnectionRevoker.RevokeAsync(bannedUserId);
+            await _realTimeNotifier.ForceLogoutAsync(
+                bannedUserId,
+                SessionTerminationReasons.AccountBanned,
+                DateTimeOffset.MaxValue);
 
             return Ok(result);
         }
@@ -211,15 +193,24 @@ namespace Cocorra.API.Controllers
             return Ok(result);
         }
 
-        private async Task DisconnectUserFromRoomHubAsync(Guid userId, string reason)
+        private Task TerminateUserSessionAsync(Guid userId, UserStatus newStatus, bool sessionRevoked)
         {
-            var connectionIds = RoomHub.GetConnectionsForUser(userId);
-            foreach (var connId in connectionIds)
+            if (newStatus == UserStatus.Banned)
             {
-                await _roomHubContext.Clients.Client(connId)
-                    .SendAsync("ForceDisconnect", new { Reason = reason });
+                return _realTimeNotifier.ForceLogoutAsync(
+                    userId,
+                    SessionTerminationReasons.AccountBanned,
+                    DateTimeOffset.MaxValue);
             }
-            RoomHub.PurgeUserConnections(userId);
+
+            if (newStatus == UserStatus.Rejected)
+            {
+                return _realTimeNotifier.ForceDisconnectAsync(
+                    userId,
+                    SessionTerminationReasons.AccountRejected);
+            }
+
+            return sessionRevoked ? _staffConnectionRevoker.RevokeAsync(userId) : Task.CompletedTask;
         }
     }
 }

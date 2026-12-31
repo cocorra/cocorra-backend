@@ -5,6 +5,7 @@ using Cocorra.BLL.Services.AuthServices;
 using Cocorra.BLL.Services.BlockedDevicesService;
 using Cocorra.BLL.Services.Email;
 using Cocorra.BLL.Services.EventTracking;
+using Cocorra.BLL.Services.LiveKit;
 using Cocorra.BLL.Services.OTPService;
 using Cocorra.BLL.Services.RealTimeNotifier;
 using Cocorra.BLL.Services.RoomService;
@@ -40,6 +41,7 @@ internal sealed class SqliteIdentityHarness : IDisposable
     private readonly IServiceScope _scope;
 
     public Mock<IRoomService> RoomService { get; } = new();
+    public Mock<ILiveKitService> LiveKitService { get; } = new();
     public Mock<IUploadVoice> UploadVoice { get; } = new();
     public Mock<IUploadImage> UploadImage { get; } = new();
     public Mock<IEmailService> EmailService { get; } = new();
@@ -84,18 +86,25 @@ internal sealed class SqliteIdentityHarness : IDisposable
     public UserManager<ApplicationUser> NewUserManager() =>
         _provider.CreateScope().ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
 
-    public AccountDeletionService CreateDeletionService(IEmailQueue? emailQueue = null) => new(
+    public AccountDeletionService CreateDeletionService(
+        IEmailQueue? emailQueue = null,
+        IRoomService? roomService = null,
+        IUserSessionTerminator? sessionTerminator = null,
+        TimeProvider? timeProvider = null,
+        TimeSpan? liveKitRemovalTimeout = null) => new(
         UserManager,
         Context,
-        RoomService.Object,
+        roomService ?? RoomService.Object,
+        LiveKitService.Object,
         UploadVoice.Object,
         UploadImage.Object,
         emailQueue ?? EmailQueue,
         new AuditLogService(new AuditLogRepository(Context), new HttpContextAccessor(), NullLogger<AuditLogService>.Instance),
         EventTracker.Object,
-        Terminator.Object,
+        sessionTerminator ?? Terminator.Object,
         Configuration,
-        new FixedTimeProvider(Now));
+        timeProvider ?? new FixedTimeProvider(Now),
+        liveKitRemovalTimeout: liveKitRemovalTimeout);
 
     public AuthServices CreateAuthServices() => new(
         UserManager,

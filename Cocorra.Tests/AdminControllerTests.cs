@@ -1,16 +1,23 @@
 using System.ComponentModel.DataAnnotations;
 using System.Net;
 using System.Security.Claims;
+using System.Text.Json;
 using Cocorra.API.Controllers;
 using Cocorra.API.Hubs;
+using Cocorra.API.Services;
 using Cocorra.BLL.Base;
 using Cocorra.BLL.Services.AdminService;
+using Cocorra.BLL.Services.LiveKit;
+using Cocorra.BLL.Services.RealTimeNotifier;
+using Cocorra.DAL.Data;
 using Cocorra.DAL.DTOS.AdminDto;
 using Cocorra.DAL.Enums;
 using Cocorra.DAL.Models;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.SignalR;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
 using Moq;
 using Xunit;
 
@@ -19,16 +26,8 @@ namespace Cocorra.Tests;
 public class AdminControllerTests
 {
     private readonly Mock<IAdminService> _adminServiceMock = new();
-    private readonly Mock<IHubContext<RoomHub>> _roomHubContextMock = new();
-    private readonly Mock<IHubClients> _hubClientsMock = new();
-    private readonly Mock<ISingleClientProxy> _clientProxyMock = new();
+    private readonly Mock<IRealTimeNotifier> _realTimeNotifierMock = new();
     private readonly Mock<IStaffConnectionRevoker> _revokerMock = new();
-
-    public AdminControllerTests()
-    {
-        _roomHubContextMock.Setup(h => h.Clients).Returns(_hubClientsMock.Object);
-        _hubClientsMock.Setup(c => c.Client(It.IsAny<string>())).Returns(_clientProxyMock.Object);
-    }
 
     private AdminController CreateController(
         Guid? actorId = null,
@@ -43,7 +42,7 @@ public class AdminControllerTests
     {
         var controller = new AdminController(
             _adminServiceMock.Object,
-            _roomHubContextMock.Object,
+            _realTimeNotifierMock.Object,
             _revokerMock.Object);
 
         var uid = actorId ?? Guid.NewGuid();
@@ -189,7 +188,7 @@ public class AdminControllerTests
     }
 
     [Fact]
-    public async Task ChangeStatus_SuccessWithSessionRevocation_InvokesRevoker()
+    public async Task ChangeStatus_Banned_CallsForceLogoutWithMaxValueLockoutEnd()
     {
         var adminId = Guid.NewGuid();
         var targetUserId = Guid.NewGuid();
@@ -213,7 +212,77 @@ public class AdminControllerTests
 
         var ok = Assert.IsType<OkObjectResult>(result);
         Assert.Equal(serviceResponse, ok.Value);
+        _realTimeNotifierMock.Verify(
+            n => n.ForceLogoutAsync(targetUserId, "Your account has been banned.", DateTimeOffset.MaxValue),
+            Times.Once);
+        _realTimeNotifierMock.Verify(n => n.ForceDisconnectAsync(It.IsAny<Guid>(), It.IsAny<string>()), Times.Never);
+        _revokerMock.Verify(r => r.RevokeAsync(It.IsAny<Guid>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task ChangeStatus_Rejected_CallsForceDisconnectWithoutForceLogout()
+    {
+        var adminId = Guid.NewGuid();
+        var targetUserId = Guid.NewGuid();
+        var controller = CreateController(adminId);
+
+        var model = new ChangeStatusDto { NewStatus = UserStatus.Rejected, Reason = "Failed voice review" };
+        var serviceResponse = StatusChangeResponse.From(
+            new Response<string>
+            {
+                Succeeded = true,
+                StatusCode = HttpStatusCode.OK,
+                Data = "User status changed from Pending to Rejected"
+            },
+            sessionRevoked: true);
+
+        _adminServiceMock
+            .Setup(s => s.ChangeUserStatusAsync(targetUserId, UserStatus.Rejected, model.Reason, adminId, true, false))
+            .ReturnsAsync(serviceResponse);
+
+        var result = await controller.ChangeStatus(targetUserId, model);
+
+        var ok = Assert.IsType<OkObjectResult>(result);
+        Assert.Equal(serviceResponse, ok.Value);
+        _realTimeNotifierMock.Verify(
+            n => n.ForceDisconnectAsync(targetUserId, "Your account has been rejected."),
+            Times.Once);
+        _realTimeNotifierMock.Verify(
+            n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DateTimeOffset?>()),
+            Times.Never);
+        _revokerMock.Verify(r => r.RevokeAsync(It.IsAny<Guid>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task ChangeStatus_NonTerminalStatusWithSessionRevocation_InvokesStaffRevokerOnly()
+    {
+        var adminId = Guid.NewGuid();
+        var targetUserId = Guid.NewGuid();
+        var controller = CreateController(adminId);
+
+        var model = new ChangeStatusDto { NewStatus = UserStatus.Pending, Reason = "Demoted for re-check" };
+        var serviceResponse = StatusChangeResponse.From(
+            new Response<string>
+            {
+                Succeeded = true,
+                StatusCode = HttpStatusCode.OK,
+                Data = "User status changed from Active to Pending"
+            },
+            sessionRevoked: true);
+
+        _adminServiceMock
+            .Setup(s => s.ChangeUserStatusAsync(targetUserId, UserStatus.Pending, model.Reason, adminId, true, false))
+            .ReturnsAsync(serviceResponse);
+
+        var result = await controller.ChangeStatus(targetUserId, model);
+
+        var ok = Assert.IsType<OkObjectResult>(result);
+        Assert.Equal(serviceResponse, ok.Value);
         _revokerMock.Verify(r => r.RevokeAsync(targetUserId), Times.Once);
+        _realTimeNotifierMock.Verify(
+            n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DateTimeOffset?>()),
+            Times.Never);
+        _realTimeNotifierMock.Verify(n => n.ForceDisconnectAsync(It.IsAny<Guid>(), It.IsAny<string>()), Times.Never);
     }
 
     [Fact]
@@ -419,7 +488,10 @@ public class AdminControllerTests
         var ok = Assert.IsType<OkObjectResult>(result);
         Assert.Equal(serviceResponse, ok.Value);
         _adminServiceMock.Verify(s => s.BlockDeviceAndEmailAsync(model, adminId), Times.Once);
-        _revokerMock.Verify(r => r.RevokeAsync(bannedUserId), Times.Once);
+        _realTimeNotifierMock.Verify(
+            n => n.ForceLogoutAsync(bannedUserId, "Your account has been banned.", DateTimeOffset.MaxValue),
+            Times.Once);
+        _revokerMock.Verify(r => r.RevokeAsync(It.IsAny<Guid>()), Times.Never);
     }
 
     [Fact]
@@ -547,5 +619,159 @@ public class AdminControllerTests
             s => s.ChangeUserStatusAsync(It.IsAny<Guid>(), It.IsAny<UserStatus>(), It.IsAny<string?>(), It.IsAny<Guid>(), It.IsAny<bool>(), It.IsAny<bool>()),
             Times.Never);
         _revokerMock.Verify(r => r.RevokeAsync(It.IsAny<Guid>()), Times.Never);
+        _realTimeNotifierMock.Verify(
+            n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DateTimeOffset?>()),
+            Times.Never);
+        _realTimeNotifierMock.Verify(n => n.ForceDisconnectAsync(It.IsAny<Guid>(), It.IsAny<string>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData(UserStatus.Banned)]
+    [InlineData(UserStatus.Rejected)]
+    public async Task BulkChangeStatus_BannedOrRejected_SignalsOnlySucceededUsersWithMatchingEvent(UserStatus status)
+    {
+        var adminId = Guid.NewGuid();
+        var succeededUser = Guid.NewGuid();
+        var failedUser = Guid.NewGuid();
+        var controller = CreateController(adminId);
+
+        var model = new BulkChangeStatusDto
+        {
+            UserIds = new List<Guid> { succeededUser, failedUser },
+            NewStatus = status,
+            Reason = "Bulk moderation action"
+        };
+
+        var serviceResponse = new Response<BulkChangeStatusResultDto>
+        {
+            Succeeded = true,
+            StatusCode = HttpStatusCode.OK,
+            Data = new BulkChangeStatusResultDto
+            {
+                TotalRequested = 2,
+                SucceededCount = 1,
+                FailedCount = 1,
+                Results = new List<BulkItemResultDto>
+                {
+                    new() { UserId = succeededUser, Succeeded = true, SessionRevoked = true },
+                    new() { UserId = failedUser, Succeeded = false, SessionRevoked = true }
+                }
+            }
+        };
+
+        _adminServiceMock.Setup(s => s.BulkChangeUserStatusAsync(model, adminId)).ReturnsAsync(serviceResponse);
+
+        var result = await controller.BulkChangeStatus(model);
+
+        Assert.IsType<OkObjectResult>(result);
+        if (status == UserStatus.Banned)
+        {
+            _realTimeNotifierMock.Verify(
+                n => n.ForceLogoutAsync(succeededUser, "Your account has been banned.", DateTimeOffset.MaxValue),
+                Times.Once);
+            _realTimeNotifierMock.Verify(
+                n => n.ForceLogoutAsync(failedUser, It.IsAny<string>(), It.IsAny<DateTimeOffset?>()),
+                Times.Never);
+            _realTimeNotifierMock.Verify(n => n.ForceDisconnectAsync(It.IsAny<Guid>(), It.IsAny<string>()), Times.Never);
+        }
+        else
+        {
+            _realTimeNotifierMock.Verify(
+                n => n.ForceDisconnectAsync(succeededUser, "Your account has been rejected."),
+                Times.Once);
+            _realTimeNotifierMock.Verify(n => n.ForceDisconnectAsync(failedUser, It.IsAny<string>()), Times.Never);
+            _realTimeNotifierMock.Verify(
+                n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DateTimeOffset?>()),
+                Times.Never);
+        }
+
+        _revokerMock.Verify(r => r.RevokeAsync(It.IsAny<Guid>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData(UserStatus.Banned, "ForceLogout")]
+    [InlineData(UserStatus.Rejected, "ForceDisconnect")]
+    public async Task ChangeStatus_WithRealSignalRNotifier_RemovesAudioRevokesStaffAndAbortsAllHubs(
+        UserStatus status,
+        string expectedEventName)
+    {
+        using var connection = new SqliteConnection("DataSource=:memory:");
+        connection.Open();
+        var dbOptions = new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options;
+        using var db = new AppDbContext(dbOptions);
+        db.Database.EnsureCreated();
+
+        var targetId = Guid.NewGuid();
+        var hostId = Guid.NewGuid();
+        var roomId = Guid.NewGuid();
+        db.Users.AddRange(
+            new ApplicationUser { Id = hostId, UserName = "host", NormalizedUserName = "HOST", Email = "host@t.test", NormalizedEmail = "HOST@T.TEST" },
+            new ApplicationUser { Id = targetId, UserName = "target", NormalizedUserName = "TARGET", Email = "target@t.test", NormalizedEmail = "TARGET@T.TEST" });
+        db.Rooms.Add(new Room { Id = roomId, HostId = hostId, RoomTitle = "Live", Category = RoomCategory.MentalHealth, Status = RoomStatus.Live });
+        db.RoomParticipants.Add(new RoomParticipant { RoomId = roomId, UserId = targetId, Status = ParticipantStatus.Active });
+        await db.SaveChangesAsync();
+
+        var roomHubMock = new Mock<IHubContext<RoomHub>>();
+        var roomClientsMock = new Mock<IHubClients>();
+        var userProxyMock = new Mock<IClientProxy>();
+        roomHubMock.Setup(h => h.Clients).Returns(roomClientsMock.Object);
+        roomClientsMock.Setup(c => c.User(targetId.ToString())).Returns(userProxyMock.Object);
+
+        object? sentPayload = null;
+        userProxyMock
+            .Setup(p => p.SendCoreAsync(expectedEventName, It.IsAny<object?[]>(), default))
+            .Callback<string, object?[], CancellationToken>((_, args, _) => sentPayload = args[0])
+            .Returns(Task.CompletedTask);
+
+        var liveKitMock = new Mock<ILiveKitService>();
+        var realNotifier = new SignalRNotifier(roomHubMock.Object, _revokerMock.Object, db, liveKitMock.Object);
+
+        var adminId = Guid.NewGuid();
+        var controller = new AdminController(_adminServiceMock.Object, realNotifier, _revokerMock.Object)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext
+                {
+                    User = new ClaimsPrincipal(new ClaimsIdentity(new[]
+                    {
+                        new Claim(ClaimTypes.NameIdentifier, adminId.ToString()),
+                        new Claim(ClaimTypes.Email, "admin@example.com"),
+                        new Claim(ClaimTypes.Role, AppRoles.Admin)
+                    }, "TestAuth"))
+                }
+            }
+        };
+
+        var model = new ChangeStatusDto { NewStatus = status, Reason = "Moderation enforcement" };
+        _adminServiceMock
+            .Setup(s => s.ChangeUserStatusAsync(targetId, status, model.Reason, adminId, true, false))
+            .ReturnsAsync(StatusChangeResponse.From(
+                new Response<string> { Succeeded = true, StatusCode = HttpStatusCode.OK, Data = "ok" },
+                sessionRevoked: true));
+
+        var chatConn = new Mock<HubCallerContext>();
+        chatConn.SetupGet(c => c.ConnectionId).Returns($"chat-{Guid.NewGuid():N}");
+        chatConn.SetupGet(c => c.UserIdentifier).Returns(targetId.ToString());
+        var textRoomConn = new Mock<HubCallerContext>();
+        textRoomConn.SetupGet(c => c.ConnectionId).Returns($"text-{Guid.NewGuid():N}");
+        textRoomConn.SetupGet(c => c.UserIdentifier).Returns(targetId.ToString());
+        UserConnectionRegistry.Track(chatConn.Object);
+        UserConnectionRegistry.Track(textRoomConn.Object);
+
+        var result = await controller.ChangeStatus(targetId, model);
+
+        Assert.IsType<OkObjectResult>(result);
+        Assert.NotNull(sentPayload);
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(sentPayload));
+        if (status == UserStatus.Banned)
+            Assert.Equal(DateTimeOffset.MaxValue.UtcDateTime.ToString("O"), doc.RootElement.GetProperty("LockoutEnd").GetString());
+        else
+            Assert.False(doc.RootElement.TryGetProperty("LockoutEnd", out _));
+
+        _revokerMock.Verify(r => r.RevokeAsync(targetId), Times.Once);
+        liveKitMock.Verify(l => l.RemoveParticipantAsync(roomId, targetId), Times.Once);
+        chatConn.Verify(c => c.Abort(), Times.Once);
+        textRoomConn.Verify(c => c.Abort(), Times.Once);
     }
 }
