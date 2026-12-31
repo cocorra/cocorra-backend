@@ -53,11 +53,6 @@ namespace Cocorra.BLL.Services.BlockService
 
             _eventTracker.Track(EventTypes.UserBlocked, currentUserId, new { blockedUserId = targetUser.Id });
 
-            // 3. الطرد الفوري (تدمير الـ RefreshToken لطرده من التطبيق فوراً)
-            targetUser.RefreshToken = null;
-            targetUser.RefreshTokenExpiryTime = DateTime.UtcNow;
-            await _userManager.UpdateAsync(targetUser);
-
             return Success("User blocked successfully.");
         }
 
