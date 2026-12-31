@@ -47,10 +47,12 @@ namespace Cocorra.BLL.Services.TextRooms
 
         /// <summary>
         /// Members only (has a participant row and not kicked anywhere in the family): Forbidden
-        /// otherwise. Excludes deleted messages and messages at or before HistoryClearedAt. Newest
-        /// page first in the query, returned in ascending Id order. limit is clamped to [1, HistoryPageMax].
+        /// otherwise. Excludes deleted messages, messages at or before HistoryClearedAt, and for
+        /// non-staff viewers messages from users the viewer has blocked. Newest page first in the
+        /// query, returned in ascending Id order. limit is clamped to [1, HistoryPageMax].
         /// </summary>
-        Task<Response<List<TextRoomMessageDto>>> GetMessagesAsync(Guid roomId, Guid userId, long? beforeId, int limit);
+        Task<Response<List<TextRoomMessageDto>>> GetMessagesAsync(
+            Guid roomId, Guid userId, long? beforeId, int limit, bool viewerIsStaff = false);
 
         /// <summary>
         /// Pipeline, in order: room exists (NotFound) and Active (Closed) → caller is not kicked

@@ -208,7 +208,9 @@ namespace Cocorra.Tests.Helpers
             return Task.CompletedTask;
         }
 
-        public Task MessageReceivedAsync(TextRoomMessageDto message) => Record(nameof(MessageReceivedAsync), message);
+        public Task MessageReceivedAsync(
+            TextRoomMessageDto message, IReadOnlyList<string>? excludedConnectionIds = null) =>
+            Record(nameof(MessageReceivedAsync), message, excludedConnectionIds ?? Array.Empty<string>());
         public Task MessageDeletedAsync(Guid roomId, long messageId) => Record(nameof(MessageDeletedAsync), roomId, messageId);
         public Task ConfigUpdatedAsync(TextRoomClientConfigDto config) => Record(nameof(ConfigUpdatedAsync), config);
         public Task PresenceChangedAsync(Guid roomId, int onlineCount, int totalParticipants, bool visibleToUsers) =>

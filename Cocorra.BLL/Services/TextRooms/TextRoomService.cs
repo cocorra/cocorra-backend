@@ -229,7 +229,7 @@ namespace Cocorra.BLL.Services.TextRooms
         }
 
         public async Task<Response<List<TextRoomMessageDto>>> GetMessagesAsync(
-            Guid roomId, Guid userId, long? beforeId, int limit)
+            Guid roomId, Guid userId, long? beforeId, int limit, bool viewerIsStaff = false)
         {
             var room = await _db.TextRooms
                 .AsNoTracking()
@@ -252,7 +252,8 @@ namespace Cocorra.BLL.Services.TextRooms
                 return Forbidden<List<TextRoomMessageDto>>("You must be a member of this text room to view messages.");
 
             var clampedLimit = Math.Clamp(limit, 1, TextRoomLimits.HistoryPageMax);
-            var messages = await LoadVisibleMessagesAsync(roomId, room.HistoryClearedAt, beforeId, clampedLimit);
+            var messages = await LoadVisibleMessagesAsync(
+                new HistoryQuery(roomId, room.HistoryClearedAt, beforeId, clampedLimit, userId, viewerIsStaff));
             return Success(messages);
         }
 
@@ -346,7 +347,7 @@ namespace Cocorra.BLL.Services.TextRooms
             if (participant.IsKicked)
                 return LockedJoinOutcome.Failed(TextRoomJoinStatus.Kicked);
 
-            var addition = _presence.AddConnection(targetRoom.Id, userId, connectionId);
+            var addition = _presence.AddConnection(targetRoom.Id, userId, connectionId, viewerIsStaff);
             return LockedJoinOutcome.Succeeded(
                 placement, participant, joinContext, addition.UserWentOnline, addition.ConnectionAdded);
         }
@@ -503,8 +504,13 @@ namespace Cocorra.BLL.Services.TextRooms
                 ? TextRoomMapper.ToStaffClientConfigDto(room, counts, context.Now)
                 : TextRoomMapper.ToUserClientConfigDto(room, counts, context.Now);
 
-            var recentMessages = await LoadVisibleMessagesAsync(
-                room.Id, room.HistoryClearedAt, beforeId: null, limit: TextRoomLimits.HistoryPageDefault);
+            var recentMessages = await LoadVisibleMessagesAsync(new HistoryQuery(
+                room.Id,
+                room.HistoryClearedAt,
+                BeforeId: null,
+                TextRoomLimits.HistoryPageDefault,
+                context.UserId,
+                context.ViewerIsStaff));
 
             DateTime? mutedUntil = participant.MutedUntil.HasValue && participant.MutedUntil.Value > context.Now
                 ? participant.MutedUntil.Value
@@ -622,13 +628,40 @@ namespace Cocorra.BLL.Services.TextRooms
             var senderName = TextRoomMapper.FormatDisplayName(sender?.FirstName, sender?.LastName);
             var dto = TextRoomMapper.ToMessageDto(message, senderName, sender?.ProfilePicturePath);
 
-            await _broadcaster.MessageReceivedAsync(dto);
+            var excludedConnections = await ResolveBlockedRecipientConnectionsAsync(context.Room.Id, context.UserId);
+            await _broadcaster.MessageReceivedAsync(dto, excludedConnections);
 
             return new SendTextRoomMessageResultDto
             {
                 Status = filterResult.WasMasked ? SendTextRoomMessageStatus.Masked : SendTextRoomMessageStatus.Sent,
                 Message = dto
             };
+        }
+
+        private async Task<IReadOnlyList<string>> ResolveBlockedRecipientConnectionsAsync(Guid roomId, Guid senderId)
+        {
+            try
+            {
+                var blockerIds = await _db.UserBlocks
+                    .AsNoTracking()
+                    .Where(b => b.BlockedId == senderId)
+                    .Select(b => b.BlockerId)
+                    .ToListAsync();
+
+                return blockerIds.Count == 0
+                    ? Array.Empty<string>()
+                    : _presence.GetNonStaffConnectionsForUsers(roomId, blockerIds, senderId);
+            }
+            catch (Exception ex)
+            {
+                // Fail closed for non-staff viewers so a DB error never leaks blocked messages live.
+                _logger.LogWarning(
+                    ex,
+                    "Failed to resolve blocked viewers for sender {SenderId} in text room {RoomId}; excluding non-staff viewers from live delivery.",
+                    senderId,
+                    roomId);
+                return _presence.GetNonStaffConnectionsExceptUser(roomId, senderId);
+            }
         }
 
         private void RecordSlowModeCooldown(SendContext context)
@@ -662,28 +695,34 @@ namespace Cocorra.BLL.Services.TextRooms
             }
         }
 
-        private async Task<List<TextRoomMessageDto>> LoadVisibleMessagesAsync(
-            Guid roomId, DateTime? historyClearedAt, long? beforeId, int limit)
+        private async Task<List<TextRoomMessageDto>> LoadVisibleMessagesAsync(HistoryQuery historyQuery)
         {
             var query = _db.TextRoomMessages
                 .AsNoTracking()
-                .Where(m => m.TextRoomId == roomId && !m.IsDeleted);
+                .Where(m => m.TextRoomId == historyQuery.RoomId && !m.IsDeleted);
 
-            if (historyClearedAt.HasValue)
+            if (historyQuery.HistoryClearedAt.HasValue)
             {
-                var clearedAt = historyClearedAt.Value;
+                var clearedAt = historyQuery.HistoryClearedAt.Value;
                 query = query.Where(m => m.CreatedAt > clearedAt);
             }
 
-            if (beforeId.HasValue)
+            if (historyQuery.BeforeId.HasValue)
             {
-                var cursor = beforeId.Value;
+                var cursor = historyQuery.BeforeId.Value;
                 query = query.Where(m => m.Id < cursor);
+            }
+
+            if (!historyQuery.ViewerIsStaff)
+            {
+                var viewerId = historyQuery.ViewerId;
+                query = query.Where(m => m.SenderId == viewerId
+                    || !_db.UserBlocks.Any(b => b.BlockerId == viewerId && b.BlockedId == m.SenderId));
             }
 
             var messageRows = await query
                 .OrderByDescending(m => m.Id)
-                .Take(limit)
+                .Take(historyQuery.Limit)
                 .Select(m => new
                 {
                     m.Id,
@@ -750,6 +789,14 @@ namespace Cocorra.BLL.Services.TextRooms
 
         private readonly record struct JoinContext(
             TextRoom RequestedRoom, Guid UserId, bool ViewerIsStaff, DateTime Now);
+
+        private readonly record struct HistoryQuery(
+            Guid RoomId,
+            DateTime? HistoryClearedAt,
+            long? BeforeId,
+            int Limit,
+            Guid ViewerId,
+            bool ViewerIsStaff);
 
         private readonly record struct SendContext(
             TextRoom Room, Guid UserId, bool SenderIsStaff, DateTime Now);
