@@ -418,6 +418,7 @@ public class NotificationLocalizationTests
         Assert.Equal(expected.Title, pushed!.Value.Title);
         Assert.Equal(expected.Body, pushed.Value.Body);
         Assert.Equal("room", pushed.Value.Data["type"]);
+        Assert.DoesNotContain("event", pushed.Value.Data.Keys);
         Assert.Equal(roomId.ToString(), pushed.Value.Data["roomId"]);
 
         // SignalR NewJoinRequest payload stays English byte-for-byte regardless of host language.
@@ -499,6 +500,7 @@ public class NotificationLocalizationTests
         Assert.Equal(expected.Title, pushes[0].Title);
         Assert.Equal(expected.Body, pushes[0].Body);
         Assert.Equal("room", pushes[0].Data["type"]);
+        Assert.DoesNotContain("event", pushes[0].Data.Keys);
         Assert.Equal(roomId.ToString(), pushes[0].Data["roomId"]);
 
         // 2. RoomJoinRequestService.RespondAsync (real SQLite via SqliteTestHost)
@@ -623,6 +625,7 @@ public class NotificationLocalizationTests
         {
             Assert.Equal("room", p.Data["type"]);
             Assert.Equal(roomId.ToString(), p.Data["roomId"]);
+            Assert.Equal("started", p.Data["event"]);
         });
     }
 

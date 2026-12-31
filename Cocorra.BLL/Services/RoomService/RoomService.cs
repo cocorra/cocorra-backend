@@ -899,7 +899,13 @@ public class RoomService : ResponseHandler, IRoomService
 
             await _roomRepo.AddNotificationsAsync(notifications);
 
-            var data = new Dictionary<string, string> { { "type", "room" }, { "roomId", room.Id.ToString() } };
+            var data = new Dictionary<string, string>
+            {
+                { "type", "room" },
+                { "roomId", room.Id.ToString() },
+                // Join requests and approvals share the type; the home screen widget must tell them apart.
+                { "event", "started" }
+            };
             foreach (var (token, text) in pushes)
             {
                 await _pushService.SendPushNotificationAsync(token, text.Title, text.Body, data);
