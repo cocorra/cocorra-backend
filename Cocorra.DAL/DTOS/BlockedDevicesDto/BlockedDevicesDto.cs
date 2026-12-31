@@ -15,7 +15,7 @@ namespace Cocorra.DAL.DTOS.BlockedDevicesDto
         public Guid ApplicationUserId { get; set; }
         public DateTime BlockedAt { get; set; }
 
-        /// <summary>Last login/refresh seen from this device. Null for pre-registry rows.</summary>
+        /// <summary>Last registration, login, or refresh seen from this device. Null for pre-registry rows.</summary>
         public DateTime? LastSeenAt { get; set; }
     }
 }

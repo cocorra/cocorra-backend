@@ -1724,7 +1724,7 @@ Each of these mints a token for user A and targets a resource owned by user B.
 
 **BE-SEC-026** · Device id is never taken from the request body · Integration · **P0**
 > **Then** `POST /Admin/BlockDeviceAndEmail` blocks only device ids from the **registry** written at
-> the target's login; a `deviceId` supplied in the body has no effect. *(Otherwise an admin could only
+> the target's registration (`POST /Api/V1/Authentication/Register`), login, or refresh; a `deviceId` supplied in the body has no effect. *(Otherwise an admin could only
 > ever block their own device, or an attacker could poison the block list.)*
 
 **BE-SEC-027** · Over-long device headers are truncated, not rejected · Integration · **P2**
