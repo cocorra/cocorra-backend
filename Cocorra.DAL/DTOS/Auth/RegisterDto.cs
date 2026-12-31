@@ -19,6 +19,9 @@ namespace Cocorra.BLL.DTOS.Auth
         [Required, Range(AgePolicy.MinimumAge, AgePolicy.MaximumAge, ErrorMessage = AgePolicy.RangeErrorMessage)]
         public int Age { get; set; }
 
+        /// <summary>Not sent by older app builds. When present, the stored age comes from it.</summary>
+        public DateOnly? BirthDate { get; set; }
+
         [Required, EmailAddress, MaxLength(100), MinLength(5)]
         public string? Email { get; set; }
 

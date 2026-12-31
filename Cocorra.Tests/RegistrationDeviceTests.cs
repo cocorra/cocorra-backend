@@ -130,11 +130,13 @@ public class RegistrationDeviceTests : IDisposable
         string? email = null,
         int age = 24,
         string? preferredLanguage = "en",
-        string password = "Password123") => new()
+        string password = "Password123",
+        DateOnly? birthDate = null) => new()
         {
             FirstName = "Sara",
             LastName = "Ali",
             Age = age,
+            BirthDate = birthDate,
             Email = email ?? $"reg-{Guid.NewGuid():N}@cocorra.test",
             Password = password,
             ConfirmPassword = password,
@@ -184,6 +186,42 @@ public class RegistrationDeviceTests : IDisposable
             devices,
             new OtpAttemptLimiter(new MemoryCache(new MemoryCacheOptions())),
             otpCodes);
+    }
+
+    [Fact]
+    public async Task RegisterAsync_WithBirthDate_StoresTheDateAndItsAgeInsteadOfTheSentAge()
+    {
+        var birthDate = DateOnly.FromDateTime(DateTime.UtcNow).AddYears(-31).AddMonths(-6);
+
+        using (var scope = _services.CreateScope())
+        {
+            var response = await CreateAuthService(scope.ServiceProvider)
+                .RegisterAsync(CreateValidRegisterDto(age: 24, birthDate: birthDate));
+            Assert.True(response.Succeeded, response.Message);
+        }
+
+        using var verifyScope = _services.CreateScope();
+        var user = await verifyScope.ServiceProvider.GetRequiredService<AppDbContext>()
+            .Users.AsNoTracking().SingleAsync();
+        Assert.Equal(birthDate, user.BirthDate);
+        Assert.Equal(31, user.Age);
+    }
+
+    [Fact]
+    public async Task RegisterAsync_OlderAppWithoutBirthDate_StoresTheSentAge()
+    {
+        using (var scope = _services.CreateScope())
+        {
+            var response = await CreateAuthService(scope.ServiceProvider)
+                .RegisterAsync(CreateValidRegisterDto(age: 24));
+            Assert.True(response.Succeeded, response.Message);
+        }
+
+        using var verifyScope = _services.CreateScope();
+        var user = await verifyScope.ServiceProvider.GetRequiredService<AppDbContext>()
+            .Users.AsNoTracking().SingleAsync();
+        Assert.Null(user.BirthDate);
+        Assert.Equal(24, user.Age);
     }
 
     [Fact]
@@ -320,6 +358,9 @@ public class RegistrationDeviceTests : IDisposable
     public enum RefusedRegistrationCase
     {
         UnderAge17,
+        BirthDateOfMinorWithAdultAge,
+        BirthDateOver120Years,
+        BirthDateInTheFuture,
         UnsupportedLanguage,
         VoiceUploadError,
         ImageUploadError,
@@ -328,6 +369,9 @@ public class RegistrationDeviceTests : IDisposable
 
     [Theory]
     [InlineData(RefusedRegistrationCase.UnderAge17, ErrorCodes.AgeNotAllowed)]
+    [InlineData(RefusedRegistrationCase.BirthDateOfMinorWithAdultAge, ErrorCodes.AgeNotAllowed)]
+    [InlineData(RefusedRegistrationCase.BirthDateOver120Years, ErrorCodes.AgeNotAllowed)]
+    [InlineData(RefusedRegistrationCase.BirthDateInTheFuture, ErrorCodes.AgeNotAllowed)]
     [InlineData(RefusedRegistrationCase.UnsupportedLanguage, ErrorCodes.UnsupportedLanguage)]
     [InlineData(RefusedRegistrationCase.VoiceUploadError, ErrorCodes.FileTypeNotSupported)]
     [InlineData(RefusedRegistrationCase.ImageUploadError, ErrorCodes.FileTypeNotSupported)]
@@ -336,9 +380,16 @@ public class RegistrationDeviceTests : IDisposable
         RefusedRegistrationCase scenario,
         string expectedErrorCode)
     {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
         var dto = scenario switch
         {
             RefusedRegistrationCase.UnderAge17 => CreateValidRegisterDto(age: 17),
+            RefusedRegistrationCase.BirthDateOfMinorWithAdultAge =>
+                CreateValidRegisterDto(age: 24, birthDate: today.AddYears(-18).AddDays(5)),
+            RefusedRegistrationCase.BirthDateOver120Years =>
+                CreateValidRegisterDto(birthDate: today.AddYears(-122)),
+            RefusedRegistrationCase.BirthDateInTheFuture =>
+                CreateValidRegisterDto(birthDate: today.AddYears(1)),
             RefusedRegistrationCase.UnsupportedLanguage => CreateValidRegisterDto(preferredLanguage: "fr"),
             RefusedRegistrationCase.PasswordRejectedByIdentity => CreateValidRegisterDto(password: "short"),
             _ => CreateValidRegisterDto()

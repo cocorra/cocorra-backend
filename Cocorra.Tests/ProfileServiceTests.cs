@@ -184,6 +184,30 @@ public class ProfileServiceTests
     }
 
     [Fact]
+    public async Task UpdateProfileAsync_UserWithBirthDate_KeepsTheAgeOfTheBirthDate()
+    {
+        var userId = Guid.NewGuid();
+        var birthDate = DateOnly.FromDateTime(DateTime.UtcNow).AddYears(-30).AddMonths(-6);
+        var user = new ApplicationUser
+        {
+            Id = userId,
+            Age = 29,
+            BirthDate = birthDate,
+            Email = "u@cocorra.com"
+        };
+        _userManagerMock.Setup(m => m.FindByIdAsync(userId.ToString())).ReturnsAsync(user);
+        _userManagerMock.Setup(m => m.UpdateAsync(user)).ReturnsAsync(IdentityResult.Success);
+
+        var result = await _service.UpdateProfileAsync(
+            userId,
+            new UpdateProfileDto { FirstName = "Sara", LastName = "Ali", Age = 55 });
+
+        Assert.Equal(30, user.Age);
+        Assert.Equal(30, result.Data!.Age);
+        Assert.Equal(birthDate, user.BirthDate);
+    }
+
+    [Fact]
     public async Task UploadProfilePictureAsync_NullOrEmptyFile_ReturnsBadRequest()
     {
         var userId = Guid.NewGuid();

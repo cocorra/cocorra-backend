@@ -85,7 +85,10 @@ namespace Cocorra.BLL.Services.AuthServices
         {
             // Model validation already enforces this on the HTTP path; checked again here so no
             // caller can create an under-18 account, and before any voice/photo upload happens.
-            if (dto.Age < AgePolicy.MinimumAge || dto.Age > AgePolicy.MaximumAge)
+            var age = dto.BirthDate is { } birthDate
+                ? AgePolicy.AgeFromBirthDate(birthDate, DateTime.UtcNow)
+                : dto.Age;
+            if (!AgePolicy.IsAllowed(age))
                 return BadRequest<object>(AgePolicy.RangeErrorMessage).WithErrorCode(ErrorCodes.AgeNotAllowed);
 
             string preferredLanguage;
@@ -130,7 +133,8 @@ namespace Cocorra.BLL.Services.AuthServices
                         Email = dto.Email,
                         FirstName = dto.FirstName!,
                         LastName = dto.LastName!,
-                        Age = dto.Age,
+                        Age = age,
+                        BirthDate = dto.BirthDate,
                         Status = UserStatus.Pending,
                         VoiceVerificationPath = voicePath,
                         EmailConfirmed = false,

@@ -13,6 +13,7 @@ namespace Cocorra.DAL.Models
         [MaxLength(50)]
         public string LastName { get; set; } = string.Empty;
         public int Age { get; set; }
+        public DateOnly? BirthDate { get; set; }
         public string? VoiceVerificationPath { get; set; }
         public string? MBTI { get; set; }
         public UserStatus Status { get; set; } = UserStatus.Pending;

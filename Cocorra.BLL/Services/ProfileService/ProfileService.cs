@@ -72,7 +72,10 @@ namespace Cocorra.BLL.Services.ProfileService
             user.FirstName = dto.FirstName;
             user.LastName = dto.LastName;
             user.Bio = dto.Bio;
-            user.Age = dto.Age;
+            // The app sends back the age it loaded, which may be out of date by now.
+            user.Age = user.BirthDate is { } birthDate
+                ? AgePolicy.AgeFromBirthDate(birthDate, DateTime.UtcNow)
+                : dto.Age;
 
             var result = await _userManager.UpdateAsync(user);
             if (!result.Succeeded)

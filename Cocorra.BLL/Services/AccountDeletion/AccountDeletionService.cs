@@ -355,6 +355,7 @@ namespace Cocorra.BLL.Services.AccountDeletion
                     .SetProperty(u => u.AccessFailedCount, 0)
                     .SetProperty(u => u.FirstName, DeletedAccount.FirstName)
                     .SetProperty(u => u.LastName, DeletedAccount.LastName)
+                    .SetProperty(u => u.BirthDate, (DateOnly?)null)
                     .SetProperty(u => u.Bio, (string?)null)
                     .SetProperty(u => u.MBTI, (string?)null)
                     .SetProperty(u => u.ProfilePicturePath, (string?)null)

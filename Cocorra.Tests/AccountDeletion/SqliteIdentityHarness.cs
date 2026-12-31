@@ -139,6 +139,7 @@ internal sealed class SqliteIdentityHarness : IDisposable
             EmailConfirmed = true,
             Status = status,
             Bio = "personal bio",
+            BirthDate = new DateOnly(2000, 5, 17),
             MBTI = "INTJ",
             PhoneNumber = "+201000000000",
             ProfilePicturePath = $"profiles/{name}.jpg",

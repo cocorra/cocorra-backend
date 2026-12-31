@@ -46,6 +46,7 @@ public sealed class AccountDeletionServiceTests : IDisposable
         Assert.Null(row.PasswordHash);
         Assert.Null(row.PhoneNumber);
         Assert.Null(row.Bio);
+        Assert.Null(row.BirthDate);
         Assert.Null(row.MBTI);
         Assert.Null(row.ProfilePicturePath);
         Assert.Null(row.VoiceVerificationPath);
