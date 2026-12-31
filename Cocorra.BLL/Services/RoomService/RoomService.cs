@@ -1022,10 +1022,7 @@ public class RoomService : ResponseHandler, IRoomService
             }
             p.Status = ParticipantStatus.Left;
             p.LeftAt = DateTime.UtcNow; // AN-031
-            p.IsOnStage = false;
-            p.IsMuted = true;
-            p.IsHandRaised = false;
-            await _roomRepo.UpdateParticipantAsync(p);
+            await _roomRepo.ResetParticipantStageStateAsync(p);
         }
 
         await _roomRepo.SaveChangesAsync();
@@ -1248,11 +1245,8 @@ public class RoomService : ResponseHandler, IRoomService
 
         participant.Status = ParticipantStatus.Left;
         participant.LeftAt = DateTime.UtcNow; // AN-031
-        participant.IsOnStage = false;
-        participant.IsMuted = true;
-        participant.IsHandRaised = false;
 
-        await _roomRepo.UpdateParticipantAsync(participant);
+        await _roomRepo.ResetParticipantStageStateAsync(participant);
         await _roomRepo.SaveChangesAsync();
     }
 

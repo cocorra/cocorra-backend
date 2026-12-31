@@ -306,7 +306,8 @@ builder.Services.AddMediatR(cfg =>
 builder.Services.AddScoped<INotificationService, NotificationService>();
 builder.Services.AddScoped<Cocorra.BLL.Services.RealTimeNotifier.IRealTimeNotifier, Cocorra.API.Services.SignalRNotifier>();
 builder.Services.Configure<LiveKitSettings>(builder.Configuration.GetSection("LiveKit"));
-builder.Services.AddScoped<ILiveKitService, LiveKitService>();
+builder.Services.AddHttpClient<ILiveKitService, LiveKitService>(c => c.Timeout = TimeSpan.FromSeconds(10))
+    .RemoveAllLoggers();
 
 // Holds a Live room open while a disconnected host reconnects; the hosted service below
 // closes the ones whose host never comes back.
@@ -317,6 +318,7 @@ builder.Services.AddHostedService<HostReconnectGraceService>();
 // Enforces the DurationHours the room was booked for, which nothing did until now — a host who
 // never ended their room left it Live indefinitely.
 builder.Services.AddHostedService<RoomDurationLimitService>();
+builder.Services.AddHostedService<Cocorra.API.Services.SpeakingTimeLimitService>();
 
 // Analytics — Data-Driven Decisions
 builder.Services.Configure<EventTrackingOptions>(builder.Configuration.GetSection(EventTrackingOptions.SectionName));

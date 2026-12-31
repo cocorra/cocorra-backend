@@ -4,6 +4,7 @@ using Cocorra.DAL.Models;
 using Cocorra.DAL.Repository.GenericRepository;
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Cocorra.DAL.Repository.RoomRepository
@@ -33,6 +34,56 @@ namespace Cocorra.DAL.Repository.RoomRepository
         string? Email,
         int RoomCount);
 
+    public sealed record ActiveSpeakerTurnRow(
+        Guid RoomId,
+        Guid UserId,
+        int DefaultSpeakerDurationMinutes,
+        int ExtraMinutesGranted,
+        double TotalSpokenSeconds,
+        DateTime LastUnmutedAt,
+        string? FirstName,
+        string? LastName,
+        string? UserName,
+        string? Email);
+
+    public sealed record ExhaustedMutedSpeakerRow(Guid RoomId, Guid UserId);
+
+    public sealed record EndSpeakerTurnRequest(
+        Guid RoomId,
+        Guid UserId,
+        DateTime ExpectedLastUnmutedAt,
+        int ExpectedExtraMinutesGranted,
+        double SpokenSecondsToAdd);
+
+    public sealed record MuteSpeakerTurnRequest(
+        Guid RoomId,
+        Guid UserId,
+        DateTime ExpectedLastUnmutedAt,
+        double SpokenSecondsToAdd);
+
+    public sealed record UnmuteSpeakerTurnRequest(
+        Guid RoomId,
+        Guid UserId,
+        int MinimumExtraMinutesGranted,
+        double ExpectedTotalSpokenSeconds,
+        DateTime UnmutedAtUtc);
+
+    public sealed record GrantExtraTimeRequest(
+        Guid RoomId,
+        Guid UserId,
+        int MinutesToAdd,
+        bool ExpectedIsMuted);
+
+    public sealed record SpeakerTurnStateRow(
+        RoomStatus RoomStatus,
+        int DefaultSpeakerDurationMinutes,
+        ParticipantStatus ParticipantStatus,
+        bool IsOnStage,
+        bool IsMuted,
+        int ExtraMinutesGranted,
+        double TotalSpokenSeconds,
+        DateTime? LastUnmutedAt);
+
     public interface IRoomRepository : IGenericRepositoryAsync<Room>
     {
         // 1. دوال القراءة (Read)
@@ -43,6 +94,7 @@ namespace Cocorra.DAL.Repository.RoomRepository
         // 2. النواقص: دوال التعديل الخاصة بالمشاركين (Write)
         Task AddParticipantAsync(RoomParticipant participant);
         Task UpdateParticipantAsync(RoomParticipant participant);
+        Task ResetParticipantStageStateAsync(RoomParticipant participant);
         Task RemoveParticipantAsync(RoomParticipant participant);
         Task<List<RoomReminder>> GetRemindersByRoomIdAsync(Guid roomId);
         Task RemoveRemindersAsync(IEnumerable<RoomReminder> reminders);
@@ -108,5 +160,19 @@ namespace Cocorra.DAL.Repository.RoomRepository
         /// </para>
         /// </summary>
         Task<List<Room>> GetLiveRoomsStartedBeforeAsync(DateTime wentLiveBefore);
+
+        Task<List<ActiveSpeakerTurnRow>> GetActiveUnmutedStageSpeakersAsync(CancellationToken ct = default);
+
+        Task<bool> TryEndExhaustedSpeakerTurnAsync(EndSpeakerTurnRequest request, CancellationToken ct = default);
+
+        Task<bool> TrySelfMuteSpeakerTurnAsync(MuteSpeakerTurnRequest request, CancellationToken ct = default);
+
+        Task<bool> TryUnmuteSpeakerTurnAsync(UnmuteSpeakerTurnRequest request, CancellationToken ct = default);
+
+        Task<SpeakerTurnStateRow?> GetFreshSpeakerTurnStateAsync(Guid roomId, Guid userId, CancellationToken ct = default);
+
+        Task<int?> TryGrantExtraTimeAsync(GrantExtraTimeRequest request, CancellationToken ct = default);
+
+        Task<List<ExhaustedMutedSpeakerRow>> GetExhaustedMutedStageSpeakersAsync(CancellationToken ct = default);
     }
 }

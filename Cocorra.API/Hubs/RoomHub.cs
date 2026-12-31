@@ -742,11 +742,7 @@ namespace Cocorra.API.Hubs
                 demotionSegmentSeconds = spokenSeconds;
             }
 
-            participant.IsOnStage = false;
-            participant.IsMuted = true;
-            participant.IsHandRaised = false; // Clear stale hand-raise flag
-
-            await _roomRepo.UpdateParticipantAsync(participant);
+            await _roomRepo.ResetParticipantStageStateAsync(participant);
             await _roomRepo.SaveChangesAsync();
 
             try { await _liveKitService.UpdateStagePermissionAsync(roomGuid, targetGuid, canPublish: false); } catch { }
@@ -799,6 +795,20 @@ namespace Cocorra.API.Hubs
             });
         }
 
+        private async Task TryMuteMicrophoneBestEffortAsync(Guid roomId, Guid userId, string context)
+        {
+            try
+            {
+                await _liveKitService.MuteParticipantMicrophoneAsync(roomId, userId);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex,
+                    "Failed to mute exhausted speaker {UserId} in room {RoomId} on LiveKit during {Context}.",
+                    userId, roomId, context);
+            }
+        }
+
         public async Task ToggleMic(string roomId, bool muteStatus)
         {
             var userId = GetUserId();
@@ -810,62 +820,69 @@ namespace Cocorra.API.Hubs
             var participant = await _roomRepo.GetParticipantAsync(roomGuid, userId);
             if (participant == null || !participant.IsOnStage) return;
 
-            var totalAllowedSeconds = (room.DefaultSpeakerDurationMinutes + participant.ExtraMinutesGranted) * 60;
-            var remainingSeconds = totalAllowedSeconds - participant.TotalSpokenSeconds;
+            if (!muteStatus && (room.Status != RoomStatus.Live || participant.Status != ParticipantStatus.Active))
+                return;
 
-            if (muteStatus == false && remainingSeconds <= 0 && userId != room.HostId)
+            var now = DateTime.UtcNow;
+            var timeState = Services.SpeakingTimeCalculator.Evaluate(
+                new Services.SpeakingTimeUsage(
+                    room.DefaultSpeakerDurationMinutes,
+                    participant.ExtraMinutesGranted,
+                    participant.TotalSpokenSeconds,
+                    participant.IsMuted ? null : participant.LastUnmutedAt),
+                now);
+            var remainingSeconds = timeState.RemainingSeconds;
+
+            if (!muteStatus)
             {
-                // AN-017 / E-06. Emitted BEFORE the throw: the rejection IS the fact being
-                // recorded, so emitting after the domain write (the usual rule) would mean it
-                // never fires at all. This is the one event in the increment where that applies.
-                if (_eventTracker.NewEventEmissionEnabled)
+                if (timeState.IsExhausted && userId != room.HostId)
                 {
-                    _eventTracker.Track(EventTypes.SpeakerTimeExhausted, userId, new
+                    await RefuseExhaustedUnmuteAsync(roomId, participant, timeState);
+                    return;
+                }
+
+                if (participant.IsMuted)
+                    await UnmuteSpeakerAsync(roomId, participant, timeState, now);
+                else
+                    await BroadcastCurrentUnmutedStateAsync(roomId, participant);
+                return;
+            }
+
+            if (participant.IsMuted == false && participant.LastUnmutedAt.HasValue)
+            {
+                var spokenSeconds = timeState.RunningSegmentSeconds;
+                var muted = await _roomRepo.TrySelfMuteSpeakerTurnAsync(
+                    new MuteSpeakerTurnRequest(roomGuid, userId, participant.LastUnmutedAt.Value, spokenSeconds));
+                if (!muted)
+                    return;
+
+                // AN-018 / E-05, close site 2 of 5: the speaker muted themselves. This is the
+                // only close site that mirrors mic_activated one-for-one; the other four end
+                // a segment because somebody else acted.
+                if (_eventTracker.HighFrequencyEventsEnabled)
+                {
+                    _eventTracker.Track(EventTypes.MicDeactivated, userId, new
                     {
                         roomId = roomGuid,
-                        allowedSeconds = totalAllowedSeconds,
-                        spokenSeconds = Math.Round(participant.TotalSpokenSeconds),
-                        extraMinutesGranted = participant.ExtraMinutesGranted
+                        segmentSeconds = Math.Round(spokenSeconds, 2),
+                        reason = "self_muted",
+                        // True only for the host's auto-opened mic, which is never preceded
+                        // by a mic_activated event: the room opens with it already unmuted.
+                        wasInitialHostMic = userId == room.HostId
                     });
                 }
 
-                throw new HubException("Your time is up! The host needs to grant you more time.");
-            }
-
-            if (muteStatus == false && participant.IsMuted == true)
-            {
-                participant.LastUnmutedAt = DateTime.UtcNow;
-                _eventTracker.Track(EventTypes.MicActivated, userId, new { roomId = roomGuid });
-            }
-            else if (muteStatus == true && participant.IsMuted == false)
-            {
-                if (participant.LastUnmutedAt.HasValue)
+                await Clients.Group(roomId).SendAsync("MicStatusChanged", new
                 {
-                    var spokenSeconds = (DateTime.UtcNow - participant.LastUnmutedAt.Value).TotalSeconds;
-                    participant.TotalSpokenSeconds += spokenSeconds;
-                    participant.LastUnmutedAt = null;
-
-                    remainingSeconds = totalAllowedSeconds - participant.TotalSpokenSeconds;
-
-                    // AN-018 / E-05, close site 2 of 5: the speaker muted themselves. This is the
-                    // only close site that mirrors mic_activated one-for-one; the other four end
-                    // a segment because somebody else acted.
-                    if (_eventTracker.HighFrequencyEventsEnabled)
-                    {
-                        _eventTracker.Track(EventTypes.MicDeactivated, userId, new
-                        {
-                            roomId = roomGuid,
-                            segmentSeconds = Math.Round(spokenSeconds, 2),
-                            reason = "self_muted",
-                            // True only for the host's auto-opened mic, which is never preceded
-                            // by a mic_activated event: the room opens with it already unmuted.
-                            wasInitialHostMic = userId == room.HostId
-                        });
-                    }
-                }
+                    UserId = userId,
+                    IsMuted = true,
+                    Name = ResolveDisplayName(participant.User),
+                    RemainingSeconds = Math.Max(0, Math.Round(remainingSeconds))
+                });
+                return;
             }
 
-            participant.IsMuted = muteStatus;
+            participant.IsMuted = true;
 
             await _roomRepo.UpdateParticipantAsync(participant);
             await _roomRepo.SaveChangesAsync();
@@ -873,9 +890,115 @@ namespace Cocorra.API.Hubs
             await Clients.Group(roomId).SendAsync("MicStatusChanged", new
             {
                 UserId = userId,
-                IsMuted = muteStatus,
+                IsMuted = true,
                 Name = ResolveDisplayName(participant.User),
                 RemainingSeconds = Math.Max(0, Math.Round(remainingSeconds))
+            });
+        }
+
+        private async Task RefuseExhaustedUnmuteAsync(
+            string roomId,
+            RoomParticipant participant,
+            Services.SpeakingTimeSnapshot timeState)
+        {
+            var userId = participant.UserId;
+            var roomGuid = participant.RoomId;
+
+            if (!participant.IsMuted && participant.LastUnmutedAt.HasValue)
+            {
+                var ended = await _roomRepo.TryEndExhaustedSpeakerTurnAsync(
+                    new EndSpeakerTurnRequest(
+                        roomGuid,
+                        userId,
+                        participant.LastUnmutedAt.Value,
+                        participant.ExtraMinutesGranted,
+                        timeState.RunningSegmentSeconds));
+
+                if (ended)
+                {
+                    Services.ExhaustedSpeakerTurnPayload.TrackMicDeactivated(
+                        _eventTracker, roomGuid, userId, timeState.RunningSegmentSeconds);
+                    await Clients.Group(roomId).SendAsync(
+                        "MicStatusChanged",
+                        Services.ExhaustedSpeakerTurnPayload.MicStatusChanged(
+                            userId, ResolveDisplayName(participant.User)));
+                }
+            }
+
+            // AN-017 / E-06. Emitted BEFORE the throw: the rejection IS the fact being
+            // recorded, so emitting after the domain write (the usual rule) would mean it
+            // never fires at all. This is the one event in the increment where that applies.
+            if (_eventTracker.NewEventEmissionEnabled)
+            {
+                _eventTracker.Track(EventTypes.SpeakerTimeExhausted, userId, new
+                {
+                    roomId = roomGuid,
+                    allowedSeconds = timeState.AllowedSeconds,
+                    spokenSeconds = Math.Round(timeState.EffectiveSpokenSeconds),
+                    extraMinutesGranted = participant.ExtraMinutesGranted
+                });
+            }
+
+            // Released mobile clients enable the LiveKit mic before calling ToggleMic, so a
+            // refusal here would otherwise leave their audio track unmuted on the media server.
+            await TryMuteMicrophoneBestEffortAsync(roomGuid, userId, "ToggleMic refusal");
+
+            throw new HubException("Your time is up! The host needs to grant you more time.");
+        }
+
+        private async Task UnmuteSpeakerAsync(
+            string roomId,
+            RoomParticipant participant,
+            Services.SpeakingTimeSnapshot timeState,
+            DateTime now)
+        {
+            var unmuted = await _roomRepo.TryUnmuteSpeakerTurnAsync(
+                new UnmuteSpeakerTurnRequest(
+                    participant.RoomId,
+                    participant.UserId,
+                    participant.ExtraMinutesGranted,
+                    participant.TotalSpokenSeconds,
+                    now));
+            if (!unmuted)
+                return;
+
+            _eventTracker.Track(EventTypes.MicActivated, participant.UserId, new { roomId = participant.RoomId });
+
+            await Clients.Group(roomId).SendAsync("MicStatusChanged", new
+            {
+                UserId = participant.UserId,
+                IsMuted = false,
+                Name = ResolveDisplayName(participant.User),
+                RemainingSeconds = Math.Max(0, Math.Round(timeState.RemainingSeconds))
+            });
+        }
+
+        private async Task BroadcastCurrentUnmutedStateAsync(string roomId, RoomParticipant participant)
+        {
+            var fresh = await _roomRepo.GetFreshSpeakerTurnStateAsync(participant.RoomId, participant.UserId);
+            if (fresh is null
+                || fresh.RoomStatus != RoomStatus.Live
+                || fresh.ParticipantStatus != ParticipantStatus.Active
+                || !fresh.IsOnStage
+                || fresh.IsMuted)
+            {
+                return;
+            }
+
+            var freshTimeState = Services.SpeakingTimeCalculator.Evaluate(
+                new Services.SpeakingTimeUsage(
+                    fresh.DefaultSpeakerDurationMinutes,
+                    fresh.ExtraMinutesGranted,
+                    fresh.TotalSpokenSeconds,
+                    fresh.LastUnmutedAt),
+                DateTime.UtcNow);
+
+            await Clients.Group(roomId).SendAsync("MicStatusChanged", new
+            {
+                UserId = participant.UserId,
+                IsMuted = false,
+                Name = ResolveDisplayName(participant.User),
+                RemainingSeconds = Math.Max(0, Math.Round(freshTimeState.RemainingSeconds))
             });
         }
 
@@ -893,12 +1016,13 @@ namespace Cocorra.API.Hubs
                 throw new HubException("Extra time must be between 1 and 30 minutes.");
 
             var participant = await _roomRepo.GetParticipantAsync(roomGuid, targetGuid);
-            if (participant == null || !participant.IsOnStage) return;
+            if (participant == null || participant.Status != ParticipantStatus.Active || !participant.IsOnStage)
+                return;
 
-            participant.ExtraMinutesGranted += minutes;
-
-            await _roomRepo.UpdateParticipantAsync(participant);
-            await _roomRepo.SaveChangesAsync();
+            var displayName = ResolveDisplayName(participant.User);
+            var storedTotalExtraMinutes = await GrantExtraTimeWithRetryAsync(room, participant, minutes);
+            if (!storedTotalExtraMinutes.HasValue)
+                return;
 
             // AN-017 / E-09. Emitted after the write succeeds. A host granting extra time is a
             // signal the default speaker duration is too short — currently invisible.
@@ -909,7 +1033,7 @@ namespace Cocorra.API.Hubs
                     roomId = roomGuid,
                     grantedByHostId = hostId,
                     addedMinutes = minutes,
-                    totalExtraMinutes = participant.ExtraMinutesGranted
+                    totalExtraMinutes = storedTotalExtraMinutes.Value
                 });
             }
 
@@ -917,18 +1041,71 @@ namespace Cocorra.API.Hubs
             {
                 UserId = targetGuid,
                 AddedMinutes = minutes,
-                Name = ResolveDisplayName(participant.User)
+                Name = displayName
             });
 
             await RecordHostAuditAsync(new AuditEntry(
                 AuditActions.RoomExtraTimeGranted,
                 hostId,
                 targetGuid,
-                ResolveDisplayName(participant.User),
-                new { title = room.RoomTitle, addedMinutes = minutes, totalExtraMinutes = participant.ExtraMinutesGranted })
+                displayName,
+                new { title = room.RoomTitle, addedMinutes = minutes, totalExtraMinutes = storedTotalExtraMinutes.Value })
             {
                 EntityId = roomGuid.ToString()
             });
+        }
+
+        private async Task<int?> GrantExtraTimeWithRetryAsync(Room room, RoomParticipant initialParticipant, int minutes)
+        {
+            const int maxAttempts = 3;
+            var targetGuid = initialParticipant.UserId;
+            var isMuted = initialParticipant.IsMuted;
+            var extraMinutesGranted = initialParticipant.ExtraMinutesGranted;
+            var totalSpokenSeconds = initialParticipant.TotalSpokenSeconds;
+
+            for (var attempt = 0; attempt < maxAttempts; attempt++)
+            {
+                if (attempt > 0)
+                {
+                    var fresh = await _roomRepo.GetFreshSpeakerTurnStateAsync(room.Id, targetGuid);
+                    if (fresh is null || fresh.ParticipantStatus != ParticipantStatus.Active || !fresh.IsOnStage)
+                        return null;
+
+                    isMuted = fresh.IsMuted;
+                    extraMinutesGranted = fresh.ExtraMinutesGranted;
+                    totalSpokenSeconds = fresh.TotalSpokenSeconds;
+                }
+
+                if (targetGuid != room.HostId && isMuted)
+                    await SilenceExhaustedSpeakerBeforeGrantAsync(room, targetGuid, extraMinutesGranted, totalSpokenSeconds);
+
+                var storedTotal = await _roomRepo.TryGrantExtraTimeAsync(
+                    new GrantExtraTimeRequest(room.Id, targetGuid, minutes, isMuted));
+                if (storedTotal.HasValue)
+                    return storedTotal.Value;
+            }
+
+            throw new HubException("Could not grant extra time because the speaker state kept changing. Please try again.");
+        }
+
+        private async Task SilenceExhaustedSpeakerBeforeGrantAsync(
+            Room room,
+            Guid targetUserId,
+            int extraMinutesGranted,
+            double totalSpokenSeconds)
+        {
+            var budgetBeforeGrant = Services.SpeakingTimeCalculator.Evaluate(
+                new Services.SpeakingTimeUsage(
+                    room.DefaultSpeakerDurationMinutes,
+                    extraMinutesGranted,
+                    totalSpokenSeconds,
+                    ActiveUnmutedSinceUtc: null),
+                DateTime.UtcNow);
+
+            // Once extra time is saved the stateless mute sweep stops selecting this speaker,
+            // so clear any earlier missed media-server mute before lifting the limit.
+            if (budgetBeforeGrant.IsExhausted)
+                await TryMuteMicrophoneBestEffortAsync(room.Id, targetUserId, "GrantExtraTime");
         }
 
         public async Task KickUser(string roomId, string targetUserId)
@@ -971,11 +1148,8 @@ namespace Cocorra.API.Hubs
 
             participant.Status = ParticipantStatus.Kicked;
             participant.LeftAt = DateTime.UtcNow; // AN-031: a kick is an exit too
-            participant.IsOnStage = false;
-            participant.IsMuted = true;
-            participant.IsHandRaised = false;
 
-            await _roomRepo.UpdateParticipantAsync(participant);
+            await _roomRepo.ResetParticipantStageStateAsync(participant);
             await _roomRepo.SaveChangesAsync();
 
             // Remove kicked user's connection from the group and purge tracking

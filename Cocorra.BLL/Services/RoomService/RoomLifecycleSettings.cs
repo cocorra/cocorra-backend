@@ -48,5 +48,10 @@ namespace Cocorra.BLL.Services.RoomService
         /// host-reconnect sweep.
         /// </summary>
         public int DurationSweepIntervalSeconds { get; set; } = 60;
+
+        /// <summary>
+        /// How often active stage speakers are checked against their speaking-time budget.
+        /// </summary>
+        public int SpeakingTimeSweepIntervalSeconds { get; set; } = 5;
     }
 }
