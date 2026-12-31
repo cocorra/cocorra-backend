@@ -19,6 +19,8 @@ namespace Cocorra.BLL.Services.Upload
         private readonly IAmazonS3 _s3Client;
         private readonly Cocorra.BLL.Services.UploadService.MinioSettings _settings;
         private readonly ILogger<UploadImage> _logger;
+        private static readonly char[] AuthorityTerminators = { '/', '\\', '?', '#' };
+        private static readonly char[] PathTerminators = { '?', '#' };
         private readonly string[] _allowedExtensions = { ".jpg", ".jpeg", ".png" };
         private const long _maxFileSize = 5 * 1024 * 1024;
 
@@ -90,40 +92,136 @@ namespace Cocorra.BLL.Services.Upload
 
         public void DeleteImage(string? imagePath)
         {
-            if (string.IsNullOrEmpty(imagePath)) return;
+            if (string.IsNullOrWhiteSpace(imagePath)) return;
 
+            var trimmedPath = imagePath.Trim();
+            if (StorageObjectKey.IsAbsoluteUrl(trimmedPath))
+            {
+                var urlKey = ResolveAbsoluteUrlImageKey(trimmedPath);
+                if (urlKey != null) TryDeleteFromBucket(urlKey);
+                return;
+            }
+
+            var relativeKey = ResolveRelativeImageKey(trimmedPath);
+            if (relativeKey == null) return;
+
+            TryDeleteFromBucket(relativeKey);
+            TryDeleteFromWebRoot(relativeKey);
+        }
+
+        private string? ResolveAbsoluteUrlImageKey(string absoluteUrl)
+        {
+            if (HasUnsafeUrlPath(absoluteUrl)) return null;
+            return NormalizeAllowedImageKey(StorageObjectKey.From(absoluteUrl, _settings.BucketName));
+        }
+
+        private string? ResolveRelativeImageKey(string relativePath)
+        {
+            if (IsRootedOrColonPath(relativePath)) return null;
+            return NormalizeAllowedImageKey(StorageObjectKey.From(relativePath, _settings.BucketName));
+        }
+
+        private static string? NormalizeAllowedImageKey(string? rawKey)
+        {
+            if (rawKey == null) return null;
+
+            var normalizedKey = rawKey.Replace('\\', '/');
+            return IsAllowedImageObjectKey(normalizedKey) ? normalizedKey : null;
+        }
+
+        private static bool IsRootedOrColonPath(string path) =>
+            path[0] == '/' || path[0] == '\\' || path.Contains(':');
+
+        private static bool HasUnsafeUrlPath(string absoluteUrl)
+        {
+            var schemeEnd = absoluteUrl.IndexOf("://", StringComparison.Ordinal);
+            if (schemeEnd < 0) return true;
+
+            var pathStart = absoluteUrl.IndexOfAny(AuthorityTerminators, schemeEnd + 3);
+            if (pathStart < 0 || absoluteUrl[pathStart] is '?' or '#') return false;
+
+            var pathEnd = absoluteUrl.IndexOfAny(PathTerminators, pathStart);
+            var rawPath = pathEnd >= 0 ? absoluteUrl[pathStart..pathEnd] : absoluteUrl[pathStart..];
+            var unescapedPath = Uri.UnescapeDataString(rawPath);
+
+            if (unescapedPath.Contains('\\')) return true;
+
+            foreach (var segment in unescapedPath.Split('/'))
+            {
+                if (segment == "." || segment == "..") return true;
+            }
+
+            return false;
+        }
+
+        private static bool IsAllowedImageObjectKey(string normalizedKey)
+        {
+            var segments = normalizedKey.Split('/');
+            if (segments.Length < 4) return false;
+
+            if (!segments[0].Equals("Uploads", StringComparison.OrdinalIgnoreCase)) return false;
+
+            if (!segments[1].Equals("img", StringComparison.OrdinalIgnoreCase) &&
+                !segments[1].Equals("Images", StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            for (var i = 2; i < segments.Length; i++)
+            {
+                var segment = segments[i];
+                if (string.IsNullOrWhiteSpace(segment) || segment == "." || segment == "..")
+                    return false;
+            }
+
+            return true;
+        }
+
+        private void TryDeleteFromBucket(string objectKey)
+        {
             try
             {
-                // Full URL (public images, legacy screenshots) or bare key (private images).
-                var objectKey = StorageObjectKey.From(imagePath, _settings.BucketName);
-                if (objectKey != null)
+                var deleteRequest = new DeleteObjectRequest
                 {
-                    var deleteRequest = new DeleteObjectRequest
-                    {
-                        BucketName = _settings.BucketName,
-                        Key = objectKey
-                    };
+                    BucketName = _settings.BucketName,
+                    Key = objectKey
+                };
 
-                    // Synchronously wait for it since interface returns void
-                    _s3Client.DeleteObjectAsync(deleteRequest).GetAwaiter().GetResult();
-                }
-
-                if (!StorageObjectKey.IsAbsoluteUrl(imagePath))
-                {
-                    // Files saved under wwwroot before MinIO: a relative path is also tried locally.
-                    string contentPath = string.IsNullOrWhiteSpace(_env.WebRootPath)
-                        ? Path.Combine(Directory.GetCurrentDirectory(), "wwwroot")
-                        : _env.WebRootPath;
-
-                    var fullPath = Path.Combine(contentPath, imagePath.Replace("/", "\\"));
-                    if (File.Exists(fullPath))
-                    {
-                        File.Delete(fullPath);
-                    }
-                }
+                _s3Client.DeleteObjectAsync(deleteRequest).GetAwaiter().GetResult();
             }
-            catch
+            catch (Exception ex)
             {
+                _logger.LogWarning(
+                    ex,
+                    "Failed to delete image '{ObjectKey}' from bucket '{Bucket}'.",
+                    objectKey,
+                    _settings.BucketName);
+            }
+        }
+
+        private void TryDeleteFromWebRoot(string objectKey)
+        {
+            try
+            {
+                var contentPath = string.IsNullOrWhiteSpace(_env.WebRootPath)
+                    ? Path.Combine(Directory.GetCurrentDirectory(), "wwwroot")
+                    : _env.WebRootPath;
+
+                var fullRoot = Path.GetFullPath(contentPath);
+                var rootWithSeparator = Path.EndsInDirectorySeparator(fullRoot)
+                    ? fullRoot
+                    : fullRoot + Path.DirectorySeparatorChar;
+
+                var candidatePath = Path.GetFullPath(
+                    Path.Combine(fullRoot, objectKey.Replace('/', Path.DirectorySeparatorChar)));
+                var comparison = OperatingSystem.IsWindows()
+                    ? StringComparison.OrdinalIgnoreCase
+                    : StringComparison.Ordinal;
+
+                if (candidatePath.StartsWith(rootWithSeparator, comparison) && File.Exists(candidatePath))
+                    File.Delete(candidatePath);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to delete legacy local image '{ObjectKey}'.", objectKey);
             }
         }
 
