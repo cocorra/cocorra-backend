@@ -100,16 +100,31 @@ namespace Cocorra.BLL.Services.TextRooms
                 DecrementUserRoomCount(userId);
 
                 foreach (var connectionId in userConnections.Keys)
+                    RemoveConnectionIndexEntry(roomId, userId, connectionId);
+
+                return userConnections.Keys.ToList();
+            }
+        }
+
+        public IReadOnlyList<string> RemoveRoom(Guid roomId)
+        {
+            lock (_sync)
+            {
+                if (!_rooms.TryRemove(roomId, out var roomUsers) || roomUsers.IsEmpty)
+                    return Array.Empty<string>();
+
+                var removedConnectionIds = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var (userId, userConnections) in roomUsers)
                 {
-                    if (_connections.TryGetValue(connectionId, out var entries))
+                    DecrementUserRoomCount(userId);
+                    foreach (var connectionId in userConnections.Keys)
                     {
-                        entries.Remove((roomId, userId));
-                        if (entries.Count == 0)
-                            _connections.TryRemove(connectionId, out _);
+                        removedConnectionIds.Add(connectionId);
+                        RemoveConnectionIndexEntry(roomId, userId, connectionId);
                     }
                 }
 
-                return userConnections.Keys.ToList();
+                return removedConnectionIds.ToList();
             }
         }
 
@@ -215,6 +230,16 @@ namespace Cocorra.BLL.Services.TextRooms
 
             DecrementUserRoomCount(userId);
             return true;
+        }
+
+        private void RemoveConnectionIndexEntry(Guid roomId, Guid userId, string connectionId)
+        {
+            if (!_connections.TryGetValue(connectionId, out var entries))
+                return;
+
+            entries.Remove((roomId, userId));
+            if (entries.Count == 0)
+                _connections.TryRemove(connectionId, out _);
         }
 
         private void IncrementUserRoomCount(Guid userId)

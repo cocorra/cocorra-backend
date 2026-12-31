@@ -626,6 +626,126 @@ namespace Cocorra.Tests.TextRooms
             Assert.Equal(2, tracker.GetRoomMembers(roomId).Count);
         }
 
+        [Fact]
+        public void PresenceTracker_RemoveRoom_ClearsRoomPreservesOtherRoomsAndHandlesRepeatUnknownAndLaterDisconnect()
+        {
+            var tracker = new TextRoomPresenceTracker();
+            var roomA = Guid.NewGuid();
+            var roomB = Guid.NewGuid();
+            var unknownRoom = Guid.NewGuid();
+
+            var user1 = Guid.NewGuid();
+            var staffUser = Guid.NewGuid();
+            var sharedUser = Guid.NewGuid();
+            var user2 = Guid.NewGuid();
+
+            tracker.AddConnection(roomA, user1, "u1-a1", isStaff: false);
+            tracker.AddConnection(roomA, user1, "u1-a2", isStaff: false);
+            tracker.AddConnection(roomA, staffUser, "staff-a1", isStaff: true);
+            tracker.AddConnection(roomA, sharedUser, "shared-a1", isStaff: false);
+            tracker.AddConnection(roomA, sharedUser, "both-conn", isStaff: false);
+
+            tracker.AddConnection(roomB, sharedUser, "shared-b1", isStaff: false);
+            tracker.AddConnection(roomB, sharedUser, "both-conn", isStaff: false);
+            tracker.AddConnection(roomB, user2, "u2-b1", isStaff: false);
+
+            Assert.Equal(4, tracker.GetGlobalOnlineUserCount());
+            Assert.Empty(tracker.RemoveRoom(unknownRoom));
+            Assert.Equal(4, tracker.GetGlobalOnlineUserCount());
+            Assert.Equal(3, tracker.GetOnlineCount(roomA));
+            Assert.Equal(2, tracker.GetOnlineCount(roomB));
+
+            var removed = tracker.RemoveRoom(roomA);
+            Assert.Equal(
+                new[] { "both-conn", "shared-a1", "staff-a1", "u1-a1", "u1-a2" },
+                removed.OrderBy(c => c, StringComparer.Ordinal).ToArray());
+
+            Assert.Equal(0, tracker.GetOnlineCount(roomA));
+            Assert.Empty(tracker.GetRoomMembers(roomA));
+            Assert.False(tracker.IsOnline(roomA, user1));
+            Assert.False(tracker.IsOnline(roomA, staffUser));
+            Assert.False(tracker.IsOnline(roomA, sharedUser));
+
+            Assert.Equal(2, tracker.GetOnlineCount(roomB));
+            Assert.True(tracker.IsOnline(roomB, sharedUser));
+            Assert.True(tracker.IsOnline(roomB, user2));
+            Assert.Equal(2, tracker.GetGlobalOnlineUserCount());
+
+            Assert.Empty(tracker.RemoveRoom(roomA));
+            Assert.Equal(0, tracker.GetOnlineCount(roomA));
+            Assert.Equal(2, tracker.GetOnlineCount(roomB));
+            Assert.Equal(2, tracker.GetGlobalOnlineUserCount());
+
+            Assert.Empty(tracker.RemoveConnection("u1-a1"));
+            Assert.Null(tracker.RemoveConnectionFromRoom(roomA, "staff-a1"));
+            Assert.Null(tracker.RemoveConnectionFromRoom(roomA, "both-conn"));
+            Assert.Equal(2, tracker.GetOnlineCount(roomB));
+            Assert.Equal(2, tracker.GetGlobalOnlineUserCount());
+
+            var sharedDrop = Assert.Single(tracker.RemoveConnection("both-conn"));
+            Assert.Equal(new TextRoomPresenceChange(roomB, sharedUser, UserWentOffline: false), sharedDrop);
+            Assert.Equal(2, tracker.GetOnlineCount(roomB));
+            Assert.Equal(2, tracker.GetGlobalOnlineUserCount());
+
+            var sharedOffline = Assert.Single(tracker.RemoveConnection("shared-b1"));
+            Assert.Equal(new TextRoomPresenceChange(roomB, sharedUser, UserWentOffline: true), sharedOffline);
+            Assert.Equal(1, tracker.GetOnlineCount(roomB));
+            Assert.Equal(1, tracker.GetGlobalOnlineUserCount());
+
+            var user2Offline = Assert.Single(tracker.RemoveConnection("u2-b1"));
+            Assert.Equal(new TextRoomPresenceChange(roomB, user2, UserWentOffline: true), user2Offline);
+            Assert.Equal(0, tracker.GetOnlineCount(roomB));
+            Assert.Equal(0, tracker.GetGlobalOnlineUserCount());
+            Assert.Empty(tracker.RemoveRoom(roomB));
+            Assert.Equal(0, tracker.GetGlobalOnlineUserCount());
+        }
+
+        [Fact]
+        public async Task PresenceTracker_RemoveRoom_ParallelAddsAndRemovals_EndAtZero()
+        {
+            var tracker = new TextRoomPresenceTracker();
+            var rooms = Enumerable.Range(0, 6).Select(_ => Guid.NewGuid()).ToArray();
+            var users = Enumerable.Range(0, 12).Select(_ => Guid.NewGuid()).ToArray();
+
+            var workers = Enumerable.Range(0, 32).Select(workerId => Task.Run(() =>
+            {
+                for (var step = 0; step < 50; step++)
+                {
+                    var room = rooms[(workerId + step) % rooms.Length];
+                    var otherRoom = rooms[(workerId + step + 1) % rooms.Length];
+                    var user = users[(workerId + step) % users.Length];
+                    var connId = $"w{workerId}-s{step}";
+
+                    tracker.AddConnection(room, user, connId, isStaff: step % 3 == 0);
+                    if (step % 4 == 0)
+                        tracker.AddConnection(otherRoom, user, connId, isStaff: false);
+
+                    _ = tracker.GetOnlineCount(room);
+                    _ = tracker.GetRoomMembers(room);
+                    _ = tracker.GetGlobalOnlineUserCount();
+
+                    if (step % 3 == 0)
+                        tracker.RemoveRoom(room);
+                    else if (step % 2 == 0)
+                        tracker.RemoveConnectionFromRoom(room, connId);
+                    else
+                        tracker.RemoveConnection(connId);
+                }
+            }));
+
+            await Task.WhenAll(workers);
+
+            foreach (var room in rooms)
+                tracker.RemoveRoom(room);
+
+            foreach (var room in rooms)
+            {
+                Assert.Equal(0, tracker.GetOnlineCount(room));
+                Assert.Empty(tracker.GetRoomMembers(room));
+            }
+            Assert.Equal(0, tracker.GetGlobalOnlineUserCount());
+        }
+
         private sealed class SpyPresenceTracker : ITextRoomPresenceTracker
         {
             private readonly ITextRoomPresenceTracker _inner;
@@ -657,6 +777,9 @@ namespace Cocorra.Tests.TextRooms
 
             public IReadOnlyList<string> RemoveUser(Guid roomId, Guid userId) =>
                 _inner.RemoveUser(roomId, userId);
+
+            public IReadOnlyList<string> RemoveRoom(Guid roomId) =>
+                _inner.RemoveRoom(roomId);
 
             public int GetOnlineCount(Guid roomId) => _inner.GetOnlineCount(roomId);
 

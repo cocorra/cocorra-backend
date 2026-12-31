@@ -52,6 +52,35 @@ namespace Cocorra.BLL.Services.TextRooms
             }
         }
 
+        internal async Task<List<SemaphoreSlim>> AcquireFamiliesAsync(
+            IEnumerable<Guid> primaryRoomIds, CancellationToken ct = default)
+        {
+            var sortedIds = primaryRoomIds.Distinct().OrderBy(id => id).ToList();
+            var acquired = new List<SemaphoreSlim>(sortedIds.Count);
+            try
+            {
+                foreach (var primaryId in sortedIds)
+                {
+                    var gate = ForFamily(primaryId);
+                    await gate.WaitAsync(ct);
+                    acquired.Add(gate);
+                }
+
+                return acquired;
+            }
+            catch
+            {
+                ReleaseGates(acquired);
+                throw;
+            }
+        }
+
+        internal static void ReleaseGates(IReadOnlyList<SemaphoreSlim> gates)
+        {
+            foreach (var gate in gates)
+                gate.Release();
+        }
+
         public void Dispose()
         {
             foreach (var gate in _locks.Values)

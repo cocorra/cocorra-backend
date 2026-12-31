@@ -25,6 +25,9 @@ namespace Cocorra.BLL.Services.TextRooms
         /// <summary>Removes all of the user's connections from the room; returns the connection ids removed.</summary>
         IReadOnlyList<string> RemoveUser(Guid roomId, Guid userId);
 
+        /// <summary>Removes all connections of all users from the room; returns the connection ids removed.</summary>
+        IReadOnlyList<string> RemoveRoom(Guid roomId);
+
         int GetOnlineCount(Guid roomId);
 
         bool IsOnline(Guid roomId, Guid userId);

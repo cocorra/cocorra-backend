@@ -6,6 +6,7 @@ using Cocorra.BLL.Services.ChatService;
 using Cocorra.BLL.Services.TextRooms;
 using Cocorra.DAL.DTOS.ChatDto;
 using Cocorra.DAL.DTOS.TextRoomDto;
+using Cocorra.DAL.Enums;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Logging;
@@ -59,6 +60,16 @@ namespace Cocorra.API.Hubs
                 {
                     await CleanupFailedJoinAsync(joinedRoomId, userId, groupName);
                     return new TextRoomJoinResultDto { Status = TextRoomJoinStatus.Kicked };
+                }
+
+                // A close can finish after JoinAsync released the family lock and before AddToGroupAsync.
+                var config = await _textRoomService.GetRoomConfigAsync(
+                    joinedRoomId, userId, Context.User.IsTextRoomStaff());
+                if (config is { Succeeded: true, Data: { } data }
+                    && string.Equals(data.Status, TextRoomStatus.Closed.ToString(), StringComparison.Ordinal))
+                {
+                    await CleanupFailedJoinAsync(joinedRoomId, userId, groupName);
+                    return new TextRoomJoinResultDto { Status = TextRoomJoinStatus.Closed };
                 }
             }
             catch
