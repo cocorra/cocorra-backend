@@ -350,6 +350,7 @@ Sends a multicast push notification to all Firebase-registered devices in batche
 {
   "title": "New feature available! 🚀",
   "body": "Check out our updated live rooms experience.",
+  "kind": "Good",
   "data": {
     "type": "system_broadcast",
     "route": "/rooms"
@@ -361,9 +362,27 @@ Sends a multicast push notification to all Firebase-registered devices in batche
 
 - `title` — required string (max 100 chars).
 - `body` (or `message`) — required string (max 500 chars).
-- `data` — optional dictionary of string key-values sent to client handlers.
+- `kind` — optional, what the message is about (table below). Without it the message has the general look.
+  Any other value is refused with 400 and nothing is sent.
+- `data` — optional dictionary of string key-values sent to client handlers. A `kind` in here is ignored.
 - `targetStatus` — optional string enum (`"Active" | "Pending" | "ReRecord"`). When omitted (`null`), broadcasts to all non-banned, non-rejected users.
 - `saveInAppNotification` — boolean (default `true`). Creates in-app `Notification` rows so users see the announcement in their in-app notification center.
+
+**Kinds (`BroadcastKind`):**
+
+| `kind` | For | Picture |
+|---|---|---|
+| `Room` | New or open rooms | `Push/room.jpg` |
+| `Good` | Good news | `Push/good.jpg` |
+| `Remind` | "We miss you" | `Push/remind.jpg` |
+| `Update` | A new version of the app | `Push/update.jpg` |
+| `Urgent` | The app will be unavailable, or anything that cannot wait | `Push/urgent.jpg` |
+
+- Android shows the picture next to the text, also while the app is closed. The phone loads it from
+  `{AppSettings:BaseUrl}/Push/`, so this address must be public and start with `https://`; otherwise the push
+  is sent without a picture.
+- The push carries the kind as `kind` in its data, and `GET` of the notification list returns it as `kind`
+  (`null` for every other notification). `type` stays `System`, so older app versions show the message as before.
 
 **Response (`Response<BroadcastNotificationResultDto>`):**
 ```json

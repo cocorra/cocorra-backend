@@ -271,7 +271,7 @@ public class PushPayloadFormattingTests
     {
         var service = CreatePushService();
         var result = await service.SendMulticastPushNotificationAsync(
-            Array.Empty<string>(), "Title", "Body");
+            Array.Empty<string>(), new MulticastPush("Title", "Body"));
 
         Assert.Equal(0, result.SuccessCount);
         Assert.Equal(0, result.FailureCount);
@@ -285,7 +285,7 @@ public class PushPayloadFormattingTests
         var tokens = new[] { "token1", "token2" };
 
         var result = await service.SendMulticastPushNotificationAsync(
-            tokens, "Title", "Body");
+            tokens, new MulticastPush("Title", "Body"));
 
         // When FirebaseApp is not initialized (unit test context), it fails gracefully without throwing
         Assert.Equal(0, result.SuccessCount);

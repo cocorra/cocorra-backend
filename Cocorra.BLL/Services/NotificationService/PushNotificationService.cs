@@ -208,11 +208,9 @@ namespace Cocorra.BLL.Services.NotificationService
         /// </summary>
         public async Task<MulticastPushResult> SendMulticastPushNotificationAsync(
             IReadOnlyList<string> fcmTokens,
-            string title,
-            string body,
-            Dictionary<string, string>? data = null)
+            MulticastPush push)
         {
-            var type = data?.GetValueOrDefault("type", "system_broadcast") ?? "system_broadcast";
+            var type = MulticastType(push);
             var correlationId = Guid.NewGuid();
 
             var validTokens = fcmTokens
@@ -240,19 +238,7 @@ namespace Cocorra.BLL.Services.NotificationService
                 return new MulticastPushResult(0, validTokens.Count, validTokens);
             }
 
-            var displayBody = BuildDisplayBody(body, type);
-            var hasAlert = !string.IsNullOrWhiteSpace(title) || !string.IsNullOrWhiteSpace(displayBody);
-
-            var payloadData = data is null
-                ? new Dictionary<string, string>()
-                : new Dictionary<string, string>(data);
-
-            if (hasAlert)
-            {
-                payloadData["title"] = title ?? string.Empty;
-                payloadData["body"] = displayBody ?? string.Empty;
-            }
-            payloadData.TryAdd("type", type);
+            var multicastMessage = BuildMulticastMessage(push);
 
             int totalSuccess = 0;
             int totalFailure = 0;
@@ -262,36 +248,7 @@ namespace Cocorra.BLL.Services.NotificationService
 
             foreach (var batch in validTokens.Chunk(500))
             {
-                var multicastMessage = new MulticastMessage
-                {
-                    Tokens = batch,
-                    Data = payloadData,
-                    Android = new AndroidConfig
-                    {
-                        Priority = Priority.High
-                    },
-                    Apns = new ApnsConfig
-                    {
-                        Headers = new Dictionary<string, string>
-                        {
-                            { "apns-push-type", hasAlert ? "alert" : "background" },
-                            { "apns-priority", hasAlert ? "10" : "5" }
-                        },
-                        Aps = new Aps
-                        {
-                            ContentAvailable = !hasAlert
-                        }
-                    }
-                };
-
-                if (hasAlert)
-                {
-                    multicastMessage.Notification = new Notification
-                    {
-                        Title = title,
-                        Body = displayBody
-                    };
-                }
+                multicastMessage.Tokens = batch;
 
                 try
                 {
@@ -334,6 +291,50 @@ namespace Cocorra.BLL.Services.NotificationService
 
             return new MulticastPushResult(totalSuccess, totalFailure, failedTokens);
         }
+
+        /// <summary>The message without its receivers.</summary>
+        internal MulticastMessage BuildMulticastMessage(MulticastPush push)
+        {
+            var type = MulticastType(push);
+            var displayBody = BuildDisplayBody(push.Body, type);
+            var hasAlert = !string.IsNullOrWhiteSpace(push.Title) || !string.IsNullOrWhiteSpace(displayBody);
+
+            var payloadData = new Dictionary<string, string>(push.Data ?? []);
+            if (hasAlert)
+            {
+                payloadData["title"] = push.Title ?? string.Empty;
+                payloadData["body"] = displayBody ?? string.Empty;
+            }
+            payloadData.TryAdd("type", type);
+
+            return new MulticastMessage
+            {
+                Data = payloadData,
+                Notification = hasAlert ? new Notification { Title = push.Title, Body = displayBody } : null,
+                Android = new AndroidConfig
+                {
+                    Priority = Priority.High,
+                    Notification = hasAlert && push.Picture is not null
+                        ? new AndroidNotification { ImageUrl = push.Picture.AbsoluteUri }
+                        : null
+                },
+                Apns = new ApnsConfig
+                {
+                    Headers = new Dictionary<string, string>
+                    {
+                        { "apns-push-type", hasAlert ? "alert" : "background" },
+                        { "apns-priority", hasAlert ? "10" : "5" }
+                    },
+                    Aps = new Aps
+                    {
+                        ContentAvailable = !hasAlert
+                    }
+                }
+            };
+        }
+
+        private static string MulticastType(MulticastPush push) =>
+            push.Data?.GetValueOrDefault("type") ?? "system_broadcast";
 
         /// <summary>
         /// Returns a body safe to hand to the OS tray: prose, never a serialized payload,

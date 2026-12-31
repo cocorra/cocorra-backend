@@ -31,6 +31,7 @@ namespace Cocorra.BLL.Services.NotificationService
                     Title = n.Title,
                     Message = n.Message,
                     Type = n.Type.ToString(),
+                    Kind = n.Kind,
                     ReferenceId = n.ReferenceId,
                     IsRead = n.IsRead,
                     CreatedAt = n.CreatedAt

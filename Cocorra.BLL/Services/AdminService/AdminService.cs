@@ -38,6 +38,7 @@ namespace Cocorra.BLL.Services.AdminService
         private readonly IUploadVoice _uploadVoice;
         private readonly IEmailService _emailService;
         private readonly string _emailLogoUrl;
+        private readonly string? _publicBaseUrl;
         private readonly IUserRepository _userRepository;
         private readonly IPushNotificationService _pushService;
         private readonly IBlockedDevicesRepository _blockedDevicesRepository;
@@ -65,6 +66,7 @@ namespace Cocorra.BLL.Services.AdminService
             _userManager = userManager;
             _uploadVoice = uploadVoice;
             _emailLogoUrl = EmailTemplates.ResolveLogoUrl(configuration["EmailSettings:LogoUrl"]);
+            _publicBaseUrl = configuration["AppSettings:BaseUrl"];
             _emailService = emailService;
             _userRepository = userRepository;
             _pushService = pushService;
@@ -927,6 +929,7 @@ namespace Cocorra.BLL.Services.AdminService
                     Title = model.Title,
                     Message = body,
                     Type = NotificationType.System,
+                    Kind = model.Kind,
                     IsRead = false,
                     CreatedAt = now
                 }).ToList();
@@ -941,9 +944,7 @@ namespace Cocorra.BLL.Services.AdminService
             {
                 var pushResult = await _pushService.SendMulticastPushNotificationAsync(
                     fcmTokens,
-                    model.Title,
-                    body,
-                    model.Data);
+                    BroadcastPush.From(model, _publicBaseUrl));
 
                 successCount = pushResult.SuccessCount;
                 failureCount = pushResult.FailureCount;
@@ -958,6 +959,7 @@ namespace Cocorra.BLL.Services.AdminService
                 {
                     title = model.Title,
                     body,
+                    kind = model.Kind?.ToString(),
                     targetUsersCount = targetUsers.Count,
                     tokensCount = fcmTokens.Count,
                     successCount,

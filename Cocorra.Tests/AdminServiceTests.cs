@@ -560,9 +560,7 @@ public class AdminServiceTests : IDisposable
         _pushServiceMock
             .Setup(p => p.SendMulticastPushNotificationAsync(
                 It.Is<IReadOnlyList<string>>(tokens => tokens.Count == 2 && tokens.Contains("fcm_token_1") && tokens.Contains("fcm_token_2")),
-                "Important Update",
-                "App will update tonight",
-                null))
+                new MulticastPush("Important Update", "App will update tonight")))
             .ReturnsAsync(new MulticastPushResult(2, 0, Array.Empty<string>()));
 
         var result = await service.BroadcastNotificationAsync(new SendBroadcastNotificationDto

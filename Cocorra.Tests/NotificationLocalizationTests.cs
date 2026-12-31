@@ -308,7 +308,7 @@ public class NotificationLocalizationTests
         var notifRepo = new NotificationRepository(db);
         var pushMock = new Mock<IPushNotificationService>();
         pushMock
-            .Setup(p => p.SendMulticastPushNotificationAsync(It.IsAny<IReadOnlyList<string>>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, string>?>()))
+            .Setup(p => p.SendMulticastPushNotificationAsync(It.IsAny<IReadOnlyList<string>>(), It.IsAny<MulticastPush>()))
             .ReturnsAsync(new MulticastPushResult(2, 0, Array.Empty<string>()));
 
         var service = new AdminService(
@@ -343,9 +343,7 @@ public class NotificationLocalizationTests
         });
         pushMock.Verify(p => p.SendMulticastPushNotificationAsync(
             It.Is<IReadOnlyList<string>>(tokens => tokens.Count == 2),
-            "Maintenance tonight",
-            "Servers will restart at 03:00 UTC.",
-            It.IsAny<Dictionary<string, string>?>()), Times.Once);
+            new MulticastPush("Maintenance tonight", "Servers will restart at 03:00 UTC.")), Times.Once);
     }
 
     // =========================================================================
