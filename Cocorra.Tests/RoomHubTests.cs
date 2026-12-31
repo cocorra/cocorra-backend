@@ -853,6 +853,60 @@ public class RoomHubTests
         _groupProxyMock.Verify(g => g.SendCoreAsync("UserKicked", It.IsAny<object[]>(), default), Times.Once);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task KickUser_TracksParticipantKickedWithPreResetStageState(bool initialIsOnStage)
+    {
+        var roomId = Guid.NewGuid();
+        var hostId = Guid.NewGuid();
+        var targetUserId = Guid.NewGuid();
+        var hub = CreateHub(hostId);
+        _eventTrackerMock.SetupGet(e => e.NewEventEmissionEnabled).Returns(true);
+
+        var participant = new RoomParticipant
+        {
+            RoomId = roomId,
+            UserId = targetUserId,
+            Status = ParticipantStatus.Active,
+            IsOnStage = initialIsOnStage,
+            IsMuted = !initialIsOnStage,
+            User = new ApplicationUser { FirstName = "Member" }
+        };
+
+        object? kickedPayload = null;
+        _eventTrackerMock
+            .Setup(e => e.Track(EventTypes.ParticipantKicked, (Guid?)targetUserId, It.IsAny<object?>()))
+            .Callback<string, Guid?, object?>((_, _, payload) => kickedPayload = payload);
+
+        _roomRepoMock.Setup(r => r.GetByIdAsync(roomId))
+            .ReturnsAsync(new Room { Id = roomId, HostId = hostId });
+        _roomRepoMock.Setup(r => r.GetParticipantAsync(roomId, targetUserId))
+            .ReturnsAsync(participant);
+        _roomRepoMock.Setup(r => r.ResetParticipantStageStateAsync(participant))
+            .Callback<RoomParticipant>(p =>
+            {
+                p.IsOnStage = false;
+                p.IsMuted = true;
+                p.IsHandRaised = false;
+                p.LastUnmutedAt = null;
+            })
+            .Returns(Task.CompletedTask);
+
+        await hub.KickUser(roomId.ToString(), targetUserId.ToString());
+
+        Assert.Equal(ParticipantStatus.Kicked, participant.Status);
+        Assert.False(participant.IsOnStage);
+        Assert.NotNull(kickedPayload);
+        var payloadType = kickedPayload!.GetType();
+        Assert.Equal(roomId, (Guid)payloadType.GetProperty("roomId")!.GetValue(kickedPayload)!);
+        Assert.Equal(hostId, (Guid)payloadType.GetProperty("kickedByHostId")!.GetValue(kickedPayload)!);
+        Assert.Equal(initialIsOnStage, (bool)payloadType.GetProperty("wasOnStage")!.GetValue(kickedPayload)!);
+        _roomRepoMock.Verify(r => r.ResetParticipantStageStateAsync(participant), Times.Once);
+        _roomRepoMock.Verify(r => r.SaveChangesAsync(), Times.Once);
+        _eventTrackerMock.Verify(e => e.Track(EventTypes.ParticipantKicked, (Guid?)targetUserId, It.IsAny<object?>()), Times.Once);
+    }
+
     [Fact]
     public async Task EndRoom_Success_CallsServiceAndBroadcastsRoomEnded()
     {

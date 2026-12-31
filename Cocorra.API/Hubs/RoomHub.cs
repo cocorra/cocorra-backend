@@ -1124,6 +1124,8 @@ namespace Cocorra.API.Hubs
             var participant = await _roomRepo.GetParticipantAsync(roomGuid, targetGuid);
             if (participant == null) return;
 
+            var wasOnStage = participant.IsOnStage;
+
             // Finalize spoken time if they were unmuted on stage
             double? kickSegmentSeconds = null;
             if (!participant.IsMuted && participant.LastUnmutedAt.HasValue)
@@ -1169,7 +1171,7 @@ namespace Cocorra.API.Hubs
                 {
                     roomId = roomGuid,
                     kickedByHostId = hostId,
-                    wasOnStage = participant.IsOnStage
+                    wasOnStage
                 });
             }
 
