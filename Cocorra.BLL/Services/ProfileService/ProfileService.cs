@@ -93,6 +93,7 @@ namespace Cocorra.BLL.Services.ProfileService
             ProfilePicturePath = user.ProfilePicturePath ?? "",
             Bio = user.Bio,
             Age = user.Age,
+            BirthDate = user.BirthDate,
             MBTI = user.MBTI,
             PreferredLanguage = SupportedLanguages.OrDefault(user.PreferredLanguage)
         };

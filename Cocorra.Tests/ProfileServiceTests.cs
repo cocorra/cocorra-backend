@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Net;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Amazon.S3;
@@ -77,6 +79,44 @@ public class ProfileServiceTests
         Assert.Equal(userId, result.Data.Id);
         Assert.Equal("John", result.Data.FirstName);
         Assert.Equal("INTJ", result.Data.MBTI);
+    }
+
+    [Theory]
+    [InlineData("2000-02-29")]
+    [InlineData(null)]
+    public async Task GetMyProfileAsync_TellsHerTheBirthDateThatIsStored(string? stored)
+    {
+        var birthDate = stored == null
+            ? (DateOnly?)null
+            : DateOnly.Parse(stored, CultureInfo.InvariantCulture);
+        var user = new ApplicationUser { Id = Guid.NewGuid(), Email = "u@cocorra.com", BirthDate = birthDate };
+        _userManagerMock.Setup(m => m.FindByIdAsync(user.Id.ToString())).ReturnsAsync(user);
+
+        var result = await _service.GetMyProfileAsync(user.Id);
+
+        Assert.Equal(birthDate, result.Data!.BirthDate);
+    }
+
+    [Theory]
+    [InlineData(FriendRequestStatus.Accepted)]
+    [InlineData(FriendRequestStatus.Pending)]
+    [InlineData(null)]
+    public async Task GetUserProfileAsync_NeverTellsTheBirthDateOfAnotherUser(FriendRequestStatus? status)
+    {
+        var currentUserId = Guid.NewGuid();
+        var other = new ApplicationUser { Id = Guid.NewGuid(), BirthDate = new DateOnly(1998, 11, 23) };
+        var friendship = status is { } known
+            ? new FriendRequest { SenderId = currentUserId, ReceiverId = other.Id, Status = known }
+            : null;
+        _userManagerMock.Setup(m => m.FindByIdAsync(other.Id.ToString())).ReturnsAsync(other);
+        _friendRepoMock.Setup(r => r.GetFriendshipRelationAsync(currentUserId, other.Id)).ReturnsAsync(friendship);
+
+        var result = await _service.GetUserProfileAsync(currentUserId, other.Id);
+
+        Assert.True(result.Succeeded);
+        var answer = JsonSerializer.Serialize(result);
+        Assert.DoesNotContain("birth", answer, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("1998-11-23", answer);
     }
 
     [Fact]
@@ -205,6 +245,7 @@ public class ProfileServiceTests
         Assert.Equal(30, user.Age);
         Assert.Equal(30, result.Data!.Age);
         Assert.Equal(birthDate, user.BirthDate);
+        Assert.Equal(birthDate, result.Data.BirthDate);
     }
 
     [Fact]
