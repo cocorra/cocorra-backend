@@ -81,7 +81,7 @@ namespace Cocorra.BLL.Services.AuthServices
             _logger = logger;
         }
 
-        public async Task<Response<object>> RegisterAsync(RegisterDto dto)
+        public async Task<Response<object>> RegisterAsync(RegisterDto dto, DeviceInfoDto? device = null)
         {
             // Model validation already enforces this on the HTTP path; checked again here so no
             // caller can create an under-18 account, and before any voice/photo upload happens.
@@ -100,7 +100,8 @@ namespace Cocorra.BLL.Services.AuthServices
             }
 
             var strategy = _context.Database.CreateExecutionStrategy();
-            return await strategy.ExecuteAsync(async () =>
+            Guid? registeredUserId = null;
+            var response = await strategy.ExecuteAsync(async () =>
             {
                 using var transaction = await _context.Database.BeginTransactionAsync();
                 string? voicePathToDelete = null;
@@ -176,6 +177,7 @@ namespace Cocorra.BLL.Services.AuthServices
                     };
 
                     await transaction.CommitAsync();
+                    registeredUserId = user.Id;
 
                     // Send the verification email only AFTER the account is committed. A mail-provider
                     // failure must not roll back the registration; the user can request a new code
@@ -206,6 +208,14 @@ namespace Cocorra.BLL.Services.AuthServices
                     return BadRequest<object>("Registration failed. Please try again.");
                 }
             });
+
+            // Record the device outside the strategy delegate: inside it EF suspends retries
+            // on nested saves, and an error there would run the cleanup that deletes files
+            // for an already-committed registration.
+            if (registeredUserId is { } userId)
+                await _blockedDevicesService.RegisterDeviceAsync(userId, device);
+
+            return response;
         }
 
         public async Task<Response<object>> LoginAsync(LoginDto dto, DeviceInfoDto? device = null)

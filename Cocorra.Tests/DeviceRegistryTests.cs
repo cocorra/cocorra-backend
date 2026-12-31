@@ -1,4 +1,5 @@
 using Cocorra.API.Extensions;
+using Cocorra.BLL.Services.BlockedDevicesService;
 using Cocorra.DAL.Data;
 using Cocorra.DAL.DTOS.Auth;
 using Cocorra.DAL.Models;
@@ -6,6 +7,7 @@ using Cocorra.DAL.Repository.BlockedDevicesRepository;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Xunit;
 
 namespace Cocorra.Tests;
@@ -238,6 +240,44 @@ public class DeviceRegistryTests : IDisposable
 
         Assert.False(await _repo.RegisterDeviceAsync(userId, new DeviceInfoDto { DeviceId = "   " }));
         Assert.Empty(await _repo.GetDevicesByUserAsync(userId));
+    }
+
+    [Fact]
+    public async Task RegisterDeviceAsync_NonRaceForeignKeyFailure_RethrowsFromRepositoryAndLogsOneWarningInService()
+    {
+        var unknownUserId = Guid.NewGuid();
+
+        await Assert.ThrowsAsync<DbUpdateException>(() =>
+            _repo.RegisterDeviceAsync(unknownUserId, Device("orphan-device")));
+
+        var logger = new RecordingLogger<BlockedDevicesService>();
+        var service = new BlockedDevicesService(_repo, logger);
+
+        var registered = await service.RegisterDeviceAsync(unknownUserId, Device("orphan-device"));
+
+        Assert.False(registered);
+        var warning = Assert.Single(logger.Entries, e => e.Level == LogLevel.Warning);
+        Assert.IsType<DbUpdateException>(warning.Exception);
+        Assert.Empty(await _context.BlockedDevices.AsNoTracking().Where(d => d.DeviceId == "orphan-device").ToListAsync());
+    }
+
+    private sealed class RecordingLogger<T> : ILogger<T>
+    {
+        public List<(LogLevel Level, Exception? Exception)> Entries { get; } = new();
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            Entries.Add((logLevel, exception));
+        }
     }
 
     [Theory]

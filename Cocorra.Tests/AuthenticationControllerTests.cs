@@ -1,6 +1,7 @@
 using Cocorra.BLL.Services.AccountDeletion;
 using System.Security.Claims;
 using Cocorra.API.Controllers;
+using Cocorra.API.Extensions;
 using Cocorra.BLL.Base;
 using Cocorra.BLL.DTOS.Auth;
 using Cocorra.BLL.Services.Auth;
@@ -65,14 +66,55 @@ public class AuthenticationControllerTests
             StatusCode = System.Net.HttpStatusCode.OK,
             Data = "Registration successful"
         };
+        DeviceInfoDto? capturedDevice = new() { DeviceId = "sentinel" };
 
-        _authServiceMock.Setup(s => s.RegisterAsync(dto)).ReturnsAsync(serviceResponse);
+        _authServiceMock
+            .Setup(s => s.RegisterAsync(dto, It.IsAny<DeviceInfoDto?>()))
+            .Callback<RegisterDto, DeviceInfoDto?>((_, device) => capturedDevice = device)
+            .ReturnsAsync(serviceResponse);
 
         var controller = CreateController();
         var result = await controller.Register(dto);
 
         var ok = Assert.IsType<OkObjectResult>(result);
         Assert.Equal(serviceResponse, ok.Value);
+        Assert.Null(capturedDevice);
+    }
+
+    [Fact]
+    public async Task Register_WithDeviceHeaders_PassesDeviceInfoToAuthService()
+    {
+        var dto = new RegisterDto { Email = "test@example.com", Password = "Pass" };
+        var serviceResponse = new Response<object>
+        {
+            Succeeded = true,
+            StatusCode = System.Net.HttpStatusCode.Created,
+            Data = "Registration successful"
+        };
+        DeviceInfoDto? capturedDevice = null;
+
+        _authServiceMock
+            .Setup(s => s.RegisterAsync(dto, It.IsAny<DeviceInfoDto?>()))
+            .Callback<RegisterDto, DeviceInfoDto?>((_, device) => capturedDevice = device)
+            .ReturnsAsync(serviceResponse);
+
+        var controller = CreateController();
+        controller.HttpContext.Request.Headers[DeviceHeaderExtensions.DeviceIdHeader] = "  dev-ctrl-123  ";
+        controller.HttpContext.Request.Headers[DeviceHeaderExtensions.DeviceNameHeader] = "Nadia's Phone";
+        controller.HttpContext.Request.Headers[DeviceHeaderExtensions.DeviceModelHeader] = "iPhone 15";
+        controller.HttpContext.Request.Headers[DeviceHeaderExtensions.DeviceTypeHeader] = "iOS";
+        controller.HttpContext.Request.Headers[DeviceHeaderExtensions.DeviceOsHeader] = "18.1";
+
+        var result = await controller.Register(dto);
+
+        var ok = Assert.IsType<OkObjectResult>(result);
+        Assert.Equal(serviceResponse, ok.Value);
+        Assert.NotNull(capturedDevice);
+        Assert.Equal("dev-ctrl-123", capturedDevice!.DeviceId);
+        Assert.Equal("Nadia's Phone", capturedDevice.DeviceName);
+        Assert.Equal("iPhone 15", capturedDevice.DeviceModel);
+        Assert.Equal("iOS", capturedDevice.DeviceType);
+        Assert.Equal("18.1", capturedDevice.DeviceOs);
     }
 
     [Fact]

@@ -315,7 +315,7 @@ Auth: **`Admin` only**.
 }
 ```
 
-> **Breaking change.** This endpoint used to *require* `deviceId` (plus `deviceName`/`deviceModel`/`deviceType`/`deviceOs`). Those fields are gone. Sending them anyway is harmless — unknown JSON properties are ignored — but remove them, because the only device id a dashboard could ever produce was the **admin's own**, and `DeviceBlockingMiddleware` would then 403 that admin out of the entire API on their next request. The devices to block are now resolved server-side from the device registry written when the offender themselves logged in.
+> **Breaking change.** This endpoint used to *require* `deviceId` (plus `deviceName`/`deviceModel`/`deviceType`/`deviceOs`). Those fields are gone. Sending them anyway is harmless — unknown JSON properties are ignored — but remove them, because the only device id a dashboard could ever produce was the **admin's own**, and `DeviceBlockingMiddleware` would then 403 that admin out of the entire API on their next request. The devices to block are now resolved server-side from the device registry written when the offender themselves registered or logged in.
 
 **Response (`Response<BlockDeviceAndEmailResultDto>`):**
 ```json
@@ -335,7 +335,7 @@ Auth: **`Admin` only**.
 Sets user → Banned, locks out, invalidates the refresh token, clears the FCM token, blocks every device in the registry for that user, and force-disconnects their live SignalR connections (`ForceDisconnect`, same as `ChangeStatus`).
 
 **Angular handling directives:**
-- Drive the toast off `data.devicesBlocked`, not off `succeeded` alone. **`devicesBlocked: 0` is a legitimate success** — it means that user only ever signed in from a client build that doesn't send `X-Device-Id`, so there was no device to block. The account ban still applied. Surface it as *"Account banned. No devices were on record."* rather than implying devices were blocked.
+- Drive the toast off `data.devicesBlocked`, not off `succeeded` alone. **`devicesBlocked: 0` is a legitimate success** — it means that user only ever registered or signed in from a client build that doesn't send `X-Device-Id`, so there was no device to block. The account ban still applied. Surface it as *"Account banned. No devices were on record."* rather than implying devices were blocked.
 - **Errors:** self-block → `400`; user not found → `404`; malformed/missing email → `400` with the ASP.NET `ModelState` shape.
 - Patch the row's `status` to `Banned` in the grid store on success.
 

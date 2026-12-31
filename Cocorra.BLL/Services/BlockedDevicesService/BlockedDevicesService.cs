@@ -66,7 +66,7 @@ namespace Cocorra.BLL.Services.BlockedDevicesService
             }
             catch (Exception ex)
             {
-                // Deliberately swallowed: this runs inside the login/refresh path and its
+                // Deliberately swallowed: this runs on the register/login/refresh path and its
                 // only job is bookkeeping for a future ban. Log it and let auth succeed.
                 _logger.LogWarning(ex,
                     "Failed to register device {DeviceId} for user {UserId}", device.DeviceId, userId);

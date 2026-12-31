@@ -11,12 +11,13 @@ namespace Cocorra.BLL.Services.Auth
     public interface IAuthServices
     {
         /// <summary>
+        /// Applies to both <see cref="LoginAsync"/> and <see cref="RegisterAsync"/>:
         /// <paramref name="device"/> comes from the X-Device-* request headers and is recorded
         /// against the user on success, so an admin can later ban every device they used.
-        /// Null (older clients that don't send the headers) simply skips registration.
+        /// Null (older clients that don't send the headers) simply skips recording the device.
         /// </summary>
         Task<Response<object>> LoginAsync(LoginDto dto, DeviceInfoDto? device = null);
-        Task<Response<object>> RegisterAsync(RegisterDto dto);
+        Task<Response<object>> RegisterAsync(RegisterDto dto, DeviceInfoDto? device = null);
         Task<Response<string>> SubmitMbtiAsync(Guid userId, SubmitMbtiDto dto);
         Task<Response<string>> ForgotPasswordAsync(ForgotPasswordDto dto);
         Task<Response<string>> UpdateFcmTokenAsync(Guid userId, string fcmToken);

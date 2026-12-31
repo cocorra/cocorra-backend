@@ -1,7 +1,7 @@
 namespace Cocorra.DAL.DTOS.Auth
 {
     /// <summary>
-    /// Device descriptor read from the X-Device-* request headers at login/refresh.
+    /// Device descriptor read from the X-Device-* request headers at registration, login, and refresh.
     /// Only DeviceId matters for enforcement; the rest is operator-facing metadata so an
     /// admin can tell "Pixel 7" from "iPhone 14" when reviewing a user's devices.
     /// Self-reported by the client, so treat it as a hint, not an attestation.
