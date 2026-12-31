@@ -225,6 +225,12 @@ namespace Cocorra.DAL.AppMetaData
             public const string ById = Prefix + "/{id:int}";                           // PUT, DELETE
         }
 
+        public static class OccasionRouting
+        {
+            public const string Prefix = Rule + "Occasions";
+            public const string Dates = Prefix + "/Dates";                            // GET (anonymous)
+        }
+
         public static class RecycleBinRouting
         {
             public const string Prefix = Rule + "Admin/RecycleBin";

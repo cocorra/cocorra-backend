@@ -3,6 +3,7 @@ using System.Threading.RateLimiting;
 using Cocorra.BLL.Services.AuditLogs;
 using Cocorra.BLL.Services.SystemLogs;
 using Cocorra.BLL.Base;
+using Cocorra.API.Extensions;
 using Cocorra.API.Hubs;
 using Cocorra.API.Seeder;
 using Cocorra.BLL.Services.AdminService;
@@ -264,6 +265,7 @@ builder.Services.AddSingleton<Cocorra.BLL.Services.Storage.IStorageUrlSigner, Co
 builder.Services.AddScoped<Cocorra.BLL.Services.Storage.IPrivateFileUrlIssuer, Cocorra.BLL.Services.Storage.PrivateFileUrlIssuer>();
 builder.Services.Configure<Cocorra.BLL.Services.RoomInviteService.InviteSettings>(
     builder.Configuration.GetSection(Cocorra.BLL.Services.RoomInviteService.InviteSettings.SectionName));
+builder.Services.AddOccasionDates(builder.Configuration);
 builder.Services.AddScoped<Cocorra.DAL.Repository.RoomInviteRepository.IRoomInviteRepository, Cocorra.DAL.Repository.RoomInviteRepository.RoomInviteRepository>();
 builder.Services.AddScoped<Cocorra.BLL.Services.RoomInviteService.IRoomInviteService, Cocorra.BLL.Services.RoomInviteService.RoomInviteService>();
 builder.Services.AddScoped<Cocorra.BLL.Services.RoomService.IRoomShareLinkService, Cocorra.BLL.Services.RoomService.RoomShareLinkService>();

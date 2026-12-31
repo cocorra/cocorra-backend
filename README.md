@@ -78,6 +78,7 @@ Every configuration key the app reads:
 | `LiveKit:ServerUrl` / `ApiKey` / `ApiSecret` | Audio room tokens |
 | `Minio:Endpoint` / `AccessKey` / `SecretKey` / `BucketName` / `PublicUrl` | Upload storage |
 | `Analytics:IpHashSalt` | **Required.** Salt for IP pseudonymization |
+| `Occasions:CorrectedDates` | Optional. Real dates of Ramadan, both Eids or Sham El-Nessim, when they differ from the dates calculated in the app |
 
 > `Analytics:IpHashSalt` is a hard startup requirement — `Program.cs` throws if it is missing or
 > blank. Without it, IP hashes would fall back to a public value and become reversible. Any
@@ -183,6 +184,7 @@ Swagger UI at `/swagger` is the authoritative reference. Controllers:
 | `AdminController` | User status changes, bulk status, dashboard stats, device blocking |
 | `BlockController` | User-to-user blocking |
 | `RolesController` | Role management |
+| `OccasionsController` | Corrected holiday dates for the look of the app (no sign-in) |
 | `AnalyticsController` / `EventsController` | Product metrics and event ingestion |
 
 **Routing is not uniform, and this catches people out.** Two conventions coexist:
