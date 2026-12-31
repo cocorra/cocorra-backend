@@ -22,6 +22,19 @@ namespace Cocorra.BLL.Services.RoomService
         public int HostReconnectGraceSeconds { get; set; } = 90;
 
         /// <summary>
+        /// How long a room that just went Live waits for its host to enter it the first time,
+        /// before it is ended.
+        ///
+        /// <para>
+        /// 5 minutes by default, longer than the reconnect window: a new host may still have to
+        /// answer the microphone question or retry on a bad network, and starting a scheduled
+        /// room answers her only after every reminder push was sent. A value below
+        /// HostReconnectGraceSeconds has no effect; that window is the shortest she gets.
+        /// </para>
+        /// </summary>
+        public int HostFirstEntryGraceSeconds { get; set; } = 300;
+
+        /// <summary>
         /// How often the grace window is swept. The real end time is therefore
         /// HostReconnectGraceSeconds plus up to one interval, which is why the interval is
         /// short relative to the window.

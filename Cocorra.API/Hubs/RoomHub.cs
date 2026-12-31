@@ -406,7 +406,9 @@ namespace Cocorra.API.Hubs
             {
                 var graceCancelled = await _roomService.ClearHostDisconnectedAsync(roomGuid, userId);
 
-                if (graceCancelled)
+                // A room goes live with the countdown running, so cancelling it is a comeback
+                // only for a host who was inside before.
+                if (graceCancelled && isRejoin)
                 {
                     await Clients.Group(roomId).SendAsync("HostReconnected", new
                     {

@@ -413,12 +413,20 @@ namespace Cocorra.DAL.Repository.RoomRepository
         {
             // Tracked, not AsNoTracking: the caller ends these rooms through the same context.
             return await _dbContext.Rooms
-                .Where(r => r.Status == RoomStatus.Live
-                            && r.HostDisconnectedAt != null
-                            && r.HostDisconnectedAt < disconnectedBefore)
+                .Where(HostGraceExpired(disconnectedBefore))
                 .OrderBy(r => r.HostDisconnectedAt)
                 .ToListAsync();
         }
+
+        public Task<bool> IsHostGraceExpiredAsync(Guid roomId, DateTime disconnectedBefore) =>
+            _dbContext.Rooms
+                .Where(HostGraceExpired(disconnectedBefore))
+                .AnyAsync(r => r.Id == roomId);
+
+        private static Expression<Func<Room, bool>> HostGraceExpired(DateTime disconnectedBefore) =>
+            r => r.Status == RoomStatus.Live
+                 && r.HostDisconnectedAt != null
+                 && r.HostDisconnectedAt < disconnectedBefore;
 
         public async Task<List<Room>> GetLiveRoomsStartedBeforeAsync(DateTime wentLiveBefore)
         {

@@ -1007,6 +1007,114 @@ public class RoomHubTests
         _callerProxyMock.Verify(c => c.SendCoreAsync("SendMessageError", It.IsAny<object[]>(), default), Times.Once);
     }
 
+    // ===================================================================
+    // Host first entry grace Tests
+    // ===================================================================
+
+    [Fact]
+    public async Task JoinRoom_HostFirstEntry_ClearsStampWithoutBroadcastingHostReconnected()
+    {
+        var roomId = Guid.NewGuid();
+        var hostId = Guid.NewGuid();
+        var hub = CreateHub(hostId, "conn-host-first-entry");
+        var room = new Room
+        {
+            Id = roomId,
+            Status = RoomStatus.Live,
+            HostId = hostId,
+            HostDisconnectedAt = DateTime.UtcNow.AddSeconds(120)
+        };
+        var participant = new RoomParticipant
+        {
+            RoomId = roomId,
+            UserId = hostId,
+            Status = ParticipantStatus.Active,
+            IsOnStage = true,
+            User = new ApplicationUser { FirstName = "Host", LastName = "One" }
+        };
+        _roomRepoMock.Setup(r => r.GetByIdAsync(roomId)).ReturnsAsync(room);
+        _roomRepoMock.Setup(r => r.GetParticipantAsync(roomId, hostId)).ReturnsAsync(participant);
+        _roomServiceMock
+            .Setup(s => s.ClearHostDisconnectedAsync(roomId, hostId))
+            .Callback(() => room.HostDisconnectedAt = null)
+            .ReturnsAsync(true);
+
+        await hub.JoinRoom(roomId.ToString());
+
+        Assert.Null(room.HostDisconnectedAt);
+        _groupProxyMock.Verify(
+            g => g.SendCoreAsync("HostReconnected", It.IsAny<object[]>(), default),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task JoinRoom_HostRejoinAfterDrop_BroadcastsHostReconnectedOnce()
+    {
+        var roomId = Guid.NewGuid();
+        var hostId = Guid.NewGuid();
+        var hub = CreateHub(hostId, "conn-host-rejoin");
+        var room = new Room
+        {
+            Id = roomId,
+            Status = RoomStatus.Live,
+            HostId = hostId,
+            HostDisconnectedAt = DateTime.UtcNow.AddSeconds(-20)
+        };
+        var participant = new RoomParticipant
+        {
+            RoomId = roomId,
+            UserId = hostId,
+            Status = ParticipantStatus.Left,
+            User = new ApplicationUser { FirstName = "Host", LastName = "One" }
+        };
+        _roomRepoMock.Setup(r => r.GetByIdAsync(roomId)).ReturnsAsync(room);
+        _roomRepoMock.Setup(r => r.GetParticipantAsync(roomId, hostId)).ReturnsAsync(participant);
+        _roomServiceMock
+            .Setup(s => s.ClearHostDisconnectedAsync(roomId, hostId))
+            .Callback(() => room.HostDisconnectedAt = null)
+            .ReturnsAsync(true);
+
+        await hub.JoinRoom(roomId.ToString());
+
+        Assert.Null(room.HostDisconnectedAt);
+        _groupProxyMock.Verify(
+            g => g.SendCoreAsync("HostReconnected", It.IsAny<object[]>(), default),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task JoinRoom_ListenerWhileHostStampSet_LeavesStampAndDoesNotClearHostGrace()
+    {
+        var roomId = Guid.NewGuid();
+        var hostId = Guid.NewGuid();
+        var listenerId = Guid.NewGuid();
+        var stamp = DateTime.UtcNow.AddSeconds(120);
+        var hub = CreateHub(listenerId, "conn-listener-host-stamp");
+        var room = new Room
+        {
+            Id = roomId,
+            Status = RoomStatus.Live,
+            HostId = hostId,
+            HostDisconnectedAt = stamp
+        };
+        var participant = new RoomParticipant
+        {
+            RoomId = roomId,
+            UserId = listenerId,
+            Status = ParticipantStatus.Active,
+            User = new ApplicationUser { FirstName = "Listener", LastName = "One" }
+        };
+        _roomRepoMock.Setup(r => r.GetByIdAsync(roomId)).ReturnsAsync(room);
+        _roomRepoMock.Setup(r => r.GetParticipantAsync(roomId, listenerId)).ReturnsAsync(participant);
+
+        await hub.JoinRoom(roomId.ToString());
+
+        Assert.Equal(stamp, room.HostDisconnectedAt);
+        _roomServiceMock.Verify(
+            s => s.ClearHostDisconnectedAsync(It.IsAny<Guid>(), It.IsAny<Guid>()),
+            Times.Never);
+    }
+
     private async Task JoinLiveRoomAsync(RoomHub hub, Guid roomId, Guid userId)
     {
         _roomRepoMock.Setup(r => r.GetByIdAsync(roomId))

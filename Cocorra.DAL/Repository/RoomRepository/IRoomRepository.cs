@@ -137,11 +137,17 @@ namespace Cocorra.DAL.Repository.RoomRepository
         Task<List<AdminRoomHostRow>> GetAdminRoomHostsAsync(AdminRoomScope scope);
 
         /// <summary>
-        /// Live rooms whose host dropped before <paramref name="disconnectedBefore"/> — the
+        /// Live rooms whose host has been absent since before <paramref name="disconnectedBefore"/> — the
         /// grace window has expired and the session should be closed. Ordered oldest first so
         /// a backlog after a restart is cleared in the order the rooms were abandoned.
         /// </summary>
         Task<List<Room>> GetRoomsWithExpiredHostGraceAsync(DateTime disconnectedBefore);
+
+        /// <summary>
+        /// Whether that is still true for one room, read from the database and not from the
+        /// tracked entity, which can be older than the host's return.
+        /// </summary>
+        Task<bool> IsHostGraceExpiredAsync(Guid roomId, DateTime disconnectedBefore);
 
         /// <summary>
         /// Live rooms that went live before <paramref name="wentLiveBefore"/>, oldest first.
