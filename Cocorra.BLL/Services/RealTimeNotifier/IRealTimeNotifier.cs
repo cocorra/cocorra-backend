@@ -13,7 +13,7 @@ namespace Cocorra.BLL.Services.RealTimeNotifier
         /// Sends a ForceLogout event to a specific user, causing the client to
         /// disconnect from rooms and clear the session immediately.
         /// </summary>
-        Task ForceLogoutAsync(Guid userId, string reason);
+        Task ForceLogoutAsync(Guid userId, string reason, DateTimeOffset? lockoutEnd = null);
 
         /// <summary>
         /// Tells everyone still in a room that it has ended. Used by

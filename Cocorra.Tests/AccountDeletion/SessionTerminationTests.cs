@@ -85,7 +85,7 @@ public sealed class SessionTerminationTests
 
         await new SignalRSessionTerminator(notifier.Object).TerminateAsync(victim, "AccountDeleted");
 
-        notifier.Verify(n => n.ForceLogoutAsync(victim, "AccountDeleted"), Times.Once);
+        notifier.Verify(n => n.ForceLogoutAsync(victim, "AccountDeleted", null), Times.Once);
         victimRoom.Verify(c => c.Abort(), Times.Once);
         victimChat.Verify(c => c.Abort(), Times.Once);
         bystanderConnection.Verify(c => c.Abort(), Times.Never);
@@ -99,7 +99,7 @@ public sealed class SessionTerminationTests
         var connection = Connection(victim.ToString());
         UserConnectionRegistry.Track(connection.Object);
         var notifier = new Mock<IRealTimeNotifier>();
-        notifier.Setup(n => n.ForceLogoutAsync(victim, It.IsAny<string>())).ThrowsAsync(new InvalidOperationException("hub down"));
+        notifier.Setup(n => n.ForceLogoutAsync(victim, It.IsAny<string>(), It.IsAny<DateTimeOffset?>())).ThrowsAsync(new InvalidOperationException("hub down"));
 
         await new SignalRSessionTerminator(notifier.Object).TerminateAsync(victim, "AccountDeleted");
 

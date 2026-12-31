@@ -561,14 +561,15 @@ namespace Cocorra.BLL.Services.AuthServices
                 return BadRequest<AuthModel>("Invalid or expired refresh token.").WithErrorCode(ErrorCodes.InvalidRefreshToken);
             }
 
-            // SECURITY: Prevent banned/locked-out users from silently refreshing tokens.
+            if (user.Status is UserStatus.Banned or UserStatus.Rejected)
+            {
+                await TryClearRefreshTokenAsync(user);
+                return BuildLockoutForbiddenResponse(user);
+            }
+
             if (await _userManager.IsLockedOutAsync(user))
             {
-                // Invalidate the compromised refresh token.
-                user.RefreshToken = null;
-                await _userManager.UpdateAsync(user);
-                return Forbidden<AuthModel>("Account is locked or banned.", new { lockoutEnd = user.LockoutEnd })
-                    .WithErrorCode(LockoutErrorCodeFor(user));
+                return BuildLockoutForbiddenResponse(user);
             }
 
             var (newAccessToken, roles) = await GenerateJwtToken(user);
@@ -576,7 +577,11 @@ namespace Cocorra.BLL.Services.AuthServices
 
             user.RefreshToken = newRefreshToken;
             user.RefreshTokenExpiryTime = DateTime.UtcNow.AddDays(RefreshTokenLifetimeDays);
-            await _userManager.UpdateAsync(user);
+
+            if (!await TryPersistRefreshTokenAsync(user))
+            {
+                return await ResolveRefreshUpdateConflictAsync(user.Id);
+            }
 
             // Refresh is the only auth traffic a long-lived session generates, so this is
             // what keeps LastSeenAt current and catches devices added after the last login.
@@ -594,6 +599,51 @@ namespace Cocorra.BLL.Services.AuthServices
                 UserStatus = user.Status.ToString()
             });
         }
+
+        private async Task TryClearRefreshTokenAsync(ApplicationUser user)
+        {
+            user.RefreshToken = null;
+            try
+            {
+                await _userManager.UpdateAsync(user);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+            }
+        }
+
+        private async Task<bool> TryPersistRefreshTokenAsync(ApplicationUser user)
+        {
+            try
+            {
+                var result = await _userManager.UpdateAsync(user);
+                return result is { Succeeded: true };
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return false;
+            }
+        }
+
+        private async Task<Response<AuthModel>> ResolveRefreshUpdateConflictAsync(Guid userId)
+        {
+            var freshUser = await _context.Users
+                .AsNoTracking()
+                .SingleOrDefaultAsync(u => u.Id == userId);
+
+            if (freshUser != null
+                && (freshUser.Status is UserStatus.Banned or UserStatus.Rejected
+                    || await _userManager.IsLockedOutAsync(freshUser)))
+            {
+                return BuildLockoutForbiddenResponse(freshUser);
+            }
+
+            return Conflict<AuthModel>("Refresh token was already used or the account changed. Please try again.");
+        }
+
+        private Response<AuthModel> BuildLockoutForbiddenResponse(ApplicationUser user) =>
+            Forbidden<AuthModel>("Account is locked or banned.", new { lockoutEnd = user.LockoutEnd })
+                .WithErrorCode(LockoutErrorCodeFor(user));
 
         public async Task<Response<string>> RevokeTokenAsync(Guid userId)
         {

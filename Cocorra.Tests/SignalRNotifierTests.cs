@@ -48,6 +48,36 @@ public class SignalRNotifierTests
         using var doc = JsonDocument.Parse(JsonSerializer.Serialize(capturedPayload));
         Assert.Equal("Account banned", doc.RootElement.GetProperty("Reason").GetString());
         Assert.True(doc.RootElement.TryGetProperty("Timestamp", out _));
+        Assert.Equal(JsonValueKind.Null, doc.RootElement.GetProperty("LockoutEnd").ValueKind);
+    }
+
+    public static TheoryData<DateTimeOffset> LockoutEndCases => new()
+    {
+        new DateTimeOffset(2027, 5, 1, 14, 30, 0, TimeSpan.Zero),
+        new DateTimeOffset(2027, 5, 1, 16, 30, 0, TimeSpan.FromHours(2)),
+        DateTimeOffset.MaxValue
+    };
+
+    [Theory]
+    [MemberData(nameof(LockoutEndCases))]
+    public async Task ForceLogoutAsync_WithLockoutEnd_SerializesLockoutEndInUtcRoundTripFormat(DateTimeOffset lockoutEnd)
+    {
+        var userId = Guid.NewGuid();
+        object? capturedPayload = null;
+
+        _userProxyMock
+            .Setup(p => p.SendCoreAsync("ForceLogout", It.IsAny<object?[]>(), default))
+            .Callback<string, object?[], System.Threading.CancellationToken>((_, args, _) => capturedPayload = args[0])
+            .Returns(Task.CompletedTask);
+
+        await _notifier.ForceLogoutAsync(userId, "Account suspended", lockoutEnd);
+
+        Assert.NotNull(capturedPayload);
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(capturedPayload));
+        Assert.Equal("Account suspended", doc.RootElement.GetProperty("Reason").GetString());
+        var formatted = doc.RootElement.GetProperty("LockoutEnd").GetString();
+        Assert.Equal(lockoutEnd.UtcDateTime.ToString("O"), formatted);
+        Assert.EndsWith("Z", formatted);
     }
 
     [Fact]

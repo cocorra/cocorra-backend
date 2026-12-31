@@ -1259,7 +1259,7 @@ public class ReportActionPermissionTests : IDisposable
         Assert.Empty(await ReadNotificationsAsync(target.Id));
         Assert.Empty(await ReadAuditLogsAsync());
         _realTimeNotifierMock.Verify(
-            n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>()),
+            n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DateTimeOffset?>()),
             Times.Never);
         _pushServiceMock.Verify(
             p => p.SendPushNotificationAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, string>>()),
@@ -1377,7 +1377,7 @@ public class ReportActionPermissionTests : IDisposable
         Assert.Empty(await ReadNotificationsAsync(deletedTarget.Id));
         Assert.Empty(await ReadAuditLogsAsync());
         _realTimeNotifierMock.Verify(
-            n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>()),
+            n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DateTimeOffset?>()),
             Times.Never);
         _pushServiceMock.Verify(
             p => p.SendPushNotificationAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, string>>()),
@@ -1501,7 +1501,7 @@ public class ReportActionPermissionTests : IDisposable
             Assert.Empty(await ReadNotificationsAsync(deletedTarget.Id, concurrentServices));
             Assert.Empty(await ReadAuditLogsAsync(concurrentServices));
             _realTimeNotifierMock.Verify(
-                n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>()),
+                n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DateTimeOffset?>()),
                 Times.Never);
             _pushServiceMock.Verify(
                 p => p.SendPushNotificationAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, string>>()),

@@ -545,7 +545,7 @@ public class SupportModerationTests : IDisposable
 
         Assert.Equal(0, await CountNotificationsAsync(target.Id));
         Assert.Empty(await ReadAuditLogsAsync());
-        _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>()), Times.Never);
+        _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DateTimeOffset?>()), Times.Never);
         _pushServiceMock.Verify(p => p.SendPushNotificationAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, string>>()), Times.Never);
     }
 
@@ -587,7 +587,7 @@ public class SupportModerationTests : IDisposable
 
         Assert.Equal(0, await CountNotificationsAsync(targetAdmin.Id));
         Assert.Empty(await ReadAuditLogsAsync());
-        _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>()), Times.Never);
+        _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DateTimeOffset?>()), Times.Never);
     }
 
     [Theory]
@@ -631,7 +631,7 @@ public class SupportModerationTests : IDisposable
             case AdminReportAction.WarnUser:
                 Assert.Equal(UserStatus.Active, persistedUser.Status);
                 Assert.Equal(1, await CountNotificationsAsync(plainUser.Id));
-                _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>()), Times.Never);
+                _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DateTimeOffset?>()), Times.Never);
                 break;
 
             case AdminReportAction.Mute24h:
@@ -640,7 +640,9 @@ public class SupportModerationTests : IDisposable
                 Assert.NotNull(persistedUser.LockoutEnd);
                 Assert.True(persistedUser.LockoutEnd > DateTimeOffset.UtcNow.AddHours(23));
                 Assert.Equal(1, await CountNotificationsAsync(plainUser.Id));
-                _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(plainUser.Id, It.IsAny<string>()), Times.Once);
+                _realTimeNotifierMock.Verify(
+                    n => n.ForceLogoutAsync(plainUser.Id, It.IsAny<string>(), It.Is<DateTimeOffset?>(d => d.HasValue && d.Value > DateTimeOffset.UtcNow.AddHours(23))),
+                    Times.Once);
                 break;
 
             case AdminReportAction.BanUser:
@@ -652,7 +654,9 @@ public class SupportModerationTests : IDisposable
                 Assert.Null(persistedUser.FcmToken);
                 Assert.NotEqual(originalStamp, persistedUser.SecurityStamp);
                 Assert.Equal(1, await CountNotificationsAsync(plainUser.Id));
-                _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(plainUser.Id, It.IsAny<string>()), Times.Once);
+                _realTimeNotifierMock.Verify(
+                    n => n.ForceLogoutAsync(plainUser.Id, It.IsAny<string>(), It.Is<DateTimeOffset?>(d => d.HasValue && d.Value > DateTimeOffset.UtcNow.AddYears(99))),
+                    Times.Once);
                 break;
 
             case AdminReportAction.RejectReport:
@@ -702,7 +706,9 @@ public class SupportModerationTests : IDisposable
         Assert.Equal(UserStatus.Banned, persistedUser.Status);
         Assert.NotEqual(originalStamp, persistedUser.SecurityStamp);
         Assert.Null(persistedUser.RefreshToken);
-        _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(targetModerator.Id, It.IsAny<string>()), Times.Once);
+        _realTimeNotifierMock.Verify(
+            n => n.ForceLogoutAsync(targetModerator.Id, It.IsAny<string>(), It.Is<DateTimeOffset?>(d => d.HasValue && d.Value > DateTimeOffset.UtcNow.AddYears(99))),
+            Times.Once);
 
         var audit = Assert.Single(await ReadAuditLogsAsync());
         Assert.Equal(AuditActions.ReportActionTaken, audit.Action);
@@ -744,7 +750,7 @@ public class SupportModerationTests : IDisposable
         Assert.Equal(UserStatus.Active, persistedUser.Status);
         Assert.Equal(originalStamp, persistedUser.SecurityStamp);
         Assert.Empty(await ReadAuditLogsAsync());
-        _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>()), Times.Never);
+        _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DateTimeOffset?>()), Times.Never);
     }
 
     [Theory]
@@ -1064,7 +1070,7 @@ public class SupportModerationTests : IDisposable
 
         Assert.Equal(0, await CountNotificationsAsync(applicant.Id));
         Assert.Empty(await ReadAuditLogsAsync());
-        _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>()), Times.Never);
+        _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DateTimeOffset?>()), Times.Never);
     }
 
     [Theory]
@@ -1213,7 +1219,7 @@ public class SupportModerationTests : IDisposable
 
         Assert.Equal(0, await CountNotificationsAsync(target.Id));
         Assert.Empty(await ReadAuditLogsAsync());
-        _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>()), Times.Never);
+        _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DateTimeOffset?>()), Times.Never);
     }
 
     [Fact]
@@ -1469,7 +1475,7 @@ public class SupportModerationTests : IDisposable
 
         Assert.Equal(0, await CountNotificationsAsync(multiRoleAdmin.Id));
         Assert.Empty(await ReadAuditLogsAsync());
-        _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>()), Times.Never);
+        _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DateTimeOffset?>()), Times.Never);
         _pushServiceMock.Verify(
             p => p.SendPushNotificationAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, string>>()),
             Times.Never);
@@ -1665,7 +1671,7 @@ public class SupportModerationTests : IDisposable
             Assert.Equal(UserStatus.Active, persistedUser.Status);
             Assert.Equal(originalStamp, persistedUser.SecurityStamp);
             Assert.Equal(0, await CountNotificationsAsync(plainReported.Id));
-            _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>()), Times.Never);
+            _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DateTimeOffset?>()), Times.Never);
 
             var adminList = await service.GetFilteredReportsAsync(null, null, 1, 10, callerIsAdmin: true);
             Assert.Equal(1, adminList.TotalCount);
@@ -1711,5 +1717,52 @@ public class SupportModerationTests : IDisposable
             Assert.True(adminDetail.Succeeded);
             Assert.Equal("Hana CoachHost", adminDetail.Data!.ReportedRoomHostName);
         }
+    }
+
+    [Theory]
+    [InlineData(AdminReportAction.Mute24h)]
+    [InlineData(AdminReportAction.BanUser)]
+    public async Task TakeActionOnReportAsync_Mute24hAndBanUser_UseSingleLockoutEndAcrossDbForceLogoutAndPush(
+        AdminReportAction action)
+    {
+        var reporter = await CreateUserWithRoleAsync(AppRoles.User, "reporter");
+        var target = await CreateUserWithRoleAsync(AppRoles.User, "lockouttarget");
+        var report = await SeedReportAsync(reporter.Id, target.Id);
+
+        DateTimeOffset? forceLogoutLockoutEnd = null;
+        Dictionary<string, string>? pushedData = null;
+
+        _realTimeNotifierMock
+            .Setup(n => n.ForceLogoutAsync(target.Id, It.IsAny<string>(), It.IsAny<DateTimeOffset?>()))
+            .Callback<Guid, string, DateTimeOffset?>((_, _, end) => forceLogoutLockoutEnd = end)
+            .Returns(Task.CompletedTask);
+        _pushServiceMock
+            .Setup(p => p.SendPushNotificationAsync(
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<Dictionary<string, string>>()))
+            .Callback<string, string, string, Dictionary<string, string>>((_, _, _, data) => pushedData = data)
+            .Returns(Task.CompletedTask);
+
+        var (scope, service, _, _) = CreateHarness();
+        using (scope)
+        {
+            var result = await service.TakeActionOnReportAsync(
+                report.Id,
+                new TakeReportActionDto { Action = action, Reason = "Confirmed violation" },
+                Guid.NewGuid(),
+                callerIsAdmin: true);
+
+            Assert.True(result.Succeeded);
+        }
+
+        var persistedUser = await ReadUserAsync(target.Id);
+        Assert.NotNull(persistedUser.LockoutEnd);
+        Assert.NotNull(forceLogoutLockoutEnd);
+        Assert.NotNull(pushedData);
+        Assert.Equal(persistedUser.LockoutEnd.Value, forceLogoutLockoutEnd.Value);
+        Assert.Equal(persistedUser.LockoutEnd.Value.UtcDateTime.ToString("O"), pushedData!["lockout_end"]);
+        Assert.Equal(forceLogoutLockoutEnd.Value.UtcDateTime.ToString("O"), pushedData["lockout_end"]);
     }
 }

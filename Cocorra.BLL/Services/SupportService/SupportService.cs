@@ -712,7 +712,8 @@ namespace Cocorra.BLL.Services.SupportService
                     // Force kick from any active room via SignalR
                     await _realTimeNotifier.ForceLogoutAsync(
                         report.ReportedUserId.Value,
-                        "Your account has been temporarily suspended for 24 hours.");
+                        "Your account has been temporarily suspended for 24 hours.",
+                        muteLockoutEnd);
 
                     var muteText = NotificationTexts.TemporarySuspension(reportedUser.PreferredLanguage);
                     var muteNotification = new Notification
@@ -755,10 +756,11 @@ namespace Cocorra.BLL.Services.SupportService
                     if (reportedUser == null) return NotFound<string>("Reported user not found.");
 
                     var voicePathToDelete = reportedUser.VoiceVerificationPath;
+                    var banLockoutEnd = DateTimeOffset.UtcNow.AddYears(100);
 
                     reportedUser.Status = UserStatus.Banned;
                     await _userManager.SetLockoutEnabledAsync(reportedUser, true);
-                    await _userManager.SetLockoutEndDateAsync(reportedUser, DateTimeOffset.UtcNow.AddYears(100));
+                    await _userManager.SetLockoutEndDateAsync(reportedUser, banLockoutEnd);
 
                     // Invalidate refresh token to prevent session resurrection
                     reportedUser.RefreshToken = null;
@@ -767,7 +769,8 @@ namespace Cocorra.BLL.Services.SupportService
                     // Force kick from any active room via SignalR
                     await _realTimeNotifier.ForceLogoutAsync(
                         report.ReportedUserId.Value,
-                        "Your account has been permanently banned.");
+                        "Your account has been permanently banned.",
+                        banLockoutEnd);
 
                     var banText = NotificationTexts.PermanentBan(reportedUser.PreferredLanguage);
                     var banNotification = new Notification
@@ -787,7 +790,7 @@ namespace Cocorra.BLL.Services.SupportService
                         var data = new Dictionary<string, string>
                         {
                             { "type", "account_locked" },
-                            { "lockout_end", DateTimeOffset.UtcNow.AddYears(100).UtcDateTime.ToString("O") }
+                            { "lockout_end", banLockoutEnd.UtcDateTime.ToString("O") }
                         };
                         await _pushService.SendPushNotificationAsync(
                             reportedUser.FcmToken, "", "", data);

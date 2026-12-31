@@ -922,8 +922,13 @@ public class NotificationLocalizationTests
         Assert.Equal("account_locked", pushed.Value.Data["type"]);
         Assert.True(pushed.Value.Data.ContainsKey("lockout_end"));
 
-        // SignalR ForceLogout stays English byte-for-byte.
-        realTimeMock.Verify(r => r.ForceLogoutAsync(reportedUserId, expectedSignalRReason), Times.Once);
+        // SignalR ForceLogout stays English byte-for-byte and carries the same lockout instant as the push.
+        realTimeMock.Verify(
+            r => r.ForceLogoutAsync(
+                reportedUserId,
+                expectedSignalRReason,
+                It.Is<DateTimeOffset?>(d => d.HasValue && d.Value.UtcDateTime.ToString("O") == pushed.Value.Data["lockout_end"])),
+            Times.Once);
     }
 
     [Theory]

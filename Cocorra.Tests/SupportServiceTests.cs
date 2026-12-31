@@ -434,7 +434,9 @@ public class SupportServiceTests
         Assert.Null(reportedUser.FcmToken);
 
         _userManagerMock.Verify(m => m.UpdateSecurityStampAsync(reportedUser), Times.Once);
-        _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(reportedUserId, It.IsAny<string>()), Times.Once);
+        _realTimeNotifierMock.Verify(
+            n => n.ForceLogoutAsync(reportedUserId, It.IsAny<string>(), It.Is<DateTimeOffset?>(d => d.HasValue && d.Value > DateTimeOffset.UtcNow.AddYears(99))),
+            Times.Once);
         _notificationRepoMock.Verify(n => n.AddAsync(It.Is<Notification>(notif =>
             notif.UserId == reportedUserId &&
             notif.Type == NotificationType.AdminWarning)), Times.Once);

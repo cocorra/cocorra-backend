@@ -21,7 +21,7 @@ namespace Cocorra.API.Services
             _staffConnectionRevoker = staffConnectionRevoker;
         }
 
-        public async Task ForceLogoutAsync(Guid userId, string reason)
+        public async Task ForceLogoutAsync(Guid userId, string reason, DateTimeOffset? lockoutEnd = null)
         {
             try
             {
@@ -29,7 +29,8 @@ namespace Cocorra.API.Services
                     .SendAsync("ForceLogout", new
                     {
                         Reason = reason,
-                        Timestamp = DateTime.UtcNow
+                        Timestamp = DateTime.UtcNow,
+                        LockoutEnd = lockoutEnd?.UtcDateTime.ToString("O")
                     });
             }
             catch { /* SignalR broadcast failure must not block admin actions */ }

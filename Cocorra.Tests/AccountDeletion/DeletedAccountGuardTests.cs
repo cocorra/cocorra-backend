@@ -170,6 +170,15 @@ public sealed class DeletedAccountGuardTests : IDisposable
     }
 
     [Fact]
+    public async Task TokenValidator_BannedWithoutLockout_Rejected()
+    {
+        var user = await _h.CreateUserAsync("bannednolock", UserStatus.Banned);
+        var principal = SqliteIdentityHarness.PrincipalFor(user.Id, user.SecurityStamp);
+
+        Assert.NotNull(await TokenSessionValidator.GetRejectionReasonAsync(_h.NewUserManager(), principal));
+    }
+
+    [Fact]
     public async Task TokenValidator_UserRowMissing_Rejected()
     {
         var principal = SqliteIdentityHarness.PrincipalFor(Guid.NewGuid(), "any");

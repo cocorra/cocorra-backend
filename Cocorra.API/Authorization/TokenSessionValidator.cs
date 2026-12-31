@@ -27,6 +27,8 @@ namespace Cocorra.API.Authorization
             if (await userManager.IsLockedOutAsync(user))
                 return "User is locked out.";
 
+            if (user.Status == UserStatus.Banned)
+                return "User account has been banned.";
             // The stamp rotates on password reset/change and on deletion. Tokens without the
             // claim predate it and are still accepted; they expire within a day of it shipping.
             var stampClaim = principal?.FindFirst(SecurityStampClaim.Type)?.Value;
