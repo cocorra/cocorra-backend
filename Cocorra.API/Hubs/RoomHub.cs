@@ -16,7 +16,7 @@ using Cocorra.DAL.Models;
 namespace Cocorra.API.Hubs
 {
     [Authorize]
-    public class RoomHub : UserTrackingHub
+    public partial class RoomHub : UserTrackingHub
     {
         private readonly IRoomRepository _roomRepo;
         private readonly IRoomService _roomService;
@@ -1260,12 +1260,11 @@ namespace Cocorra.API.Hubs
                     return;
                 }
 
-                var senderName = (participant.User?.FirstName + " " + participant.User?.LastName).Trim();
-
                 await Clients.Group(roomId).SendAsync("ReceiveRoomMessage", new
                 {
+                    MessageId = Guid.NewGuid(),
                     SenderId = userId,
-                    SenderName = string.IsNullOrEmpty(senderName) ? "Unknown" : senderName,
+                    SenderName = ChatNameOf(participant),
                     ProfilePicturePath = participant.User?.ProfilePicturePath ?? "",
                     Content = content.Trim(),
                     Timestamp = DateTime.UtcNow

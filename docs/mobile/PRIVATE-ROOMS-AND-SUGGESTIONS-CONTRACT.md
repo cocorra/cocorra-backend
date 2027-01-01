@@ -269,6 +269,37 @@ optional. Leave it out to get both kinds.
 One tap fills title, description, category, duration and the private toggle.
 The host can still edit every field.
 
+### Recent titles from every host
+
+`GET /Room/RecentTopics` (roles Admin, Moderator, Coach). No parameters.
+
+```json
+{
+  "data": [
+    {
+      "title": "Evening talk", "description": "How was your day?",
+      "category": "MentalHealth", "categoryName": "MentalHealth", "categoryId": 2,
+      "categoryNameAr": "الصحة النفسية", "categoryNameEn": "Mental Health",
+      "lastHostedAt": "2026-12-01T18:00:00Z"
+    }
+  ]
+}
+```
+
+- Titles come from public rooms of **all** hosts, newest first, at most 10. A room counts once it has
+  gone live and at least one guest got in. Private, scheduled and cancelled rooms never appear, nor do
+  rooms whose host's account is no longer active.
+- The response never says who hosted the room.
+- Spelling variants of one title are merged: case, extra spaces, and Arabic forms such as أ/ا and ة/ه.
+  Title, description and category come from the most recent use.
+- `description` comes back as the app stored it, including the `[META:DUR=...]` tag the app appends to
+  every description. Strip the tag before showing it, as the room feed does; nothing may be left, because
+  the host wrote none. It is null only when nothing at all was stored.
+- A category that has since been switched off comes back as Others, so the values can always be submitted.
+- Titles can be up to 100 characters and descriptions up to 250. Skip or shorten what does not fit the
+  app's own limits.
+- Only the 300 most recent matching rooms are scanned. An empty list is normal on a new server.
+
 ---
 
 ## 7. Checklist for Flutter
@@ -283,4 +314,5 @@ The host can still edit every field.
 5. Host waiting-room UI: the approval toggle, the request list, approve or decline, "Admit all", and
    `JoinRequestReceived`.
 6. Show the lock on `isPrivate` feed items.
-7. Show suggestion chips from `CreationSuggestions` on the create screen.
+7. Show suggestion chips on the create screen: recent titles of every host from `RecentTopics`, with a
+   "New title" chip first. `CreationSuggestions` covers the caller's own rooms only.
