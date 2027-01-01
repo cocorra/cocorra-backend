@@ -333,6 +333,9 @@ namespace Cocorra.DAL.Migrations
                     b.Property<string>("Bio")
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<DateOnly?>("BirthDate")
+                        .HasColumnType("date");
+
                     b.Property<string>("ConcurrencyStamp")
                         .IsConcurrencyToken()
                         .HasColumnType("nvarchar(max)");
@@ -417,6 +420,13 @@ namespace Cocorra.DAL.Migrations
 
                     b.Property<string>("VoiceVerificationPath")
                         .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTime?>("VoiceVerificationSubmittedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("VoiceVerificationVersion")
+                        .HasColumnType("int")
+                        .HasDefaultValue(0);
 
                     b.HasKey("Id");
 
@@ -656,6 +666,9 @@ namespace Cocorra.DAL.Migrations
 
                     b.Property<bool>("IsRead")
                         .HasColumnType("bit");
+
+                    b.Property<int?>("Kind")
+                        .HasColumnType("int");
 
                     b.Property<string>("Message")
                         .IsRequired()

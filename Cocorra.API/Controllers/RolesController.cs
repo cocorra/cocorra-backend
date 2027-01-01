@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using System;
+using System.Net;
 using System.Security.Claims;
 using System.Threading.Tasks;
 
@@ -71,7 +72,15 @@ namespace Cocorra.API.Controllers
 
             var result = await _rolesService.ManageUserRolesAsync(model, adminGuid);
 
-            if (!result.Succeeded) return BadRequest(result);
+            if (!result.Succeeded)
+            {
+                return result.StatusCode switch
+                {
+                    HttpStatusCode.BadRequest => BadRequest(result),
+                    HttpStatusCode.Conflict => Conflict(result),
+                    _ => StatusCode((int)result.StatusCode, result)
+                };
+            }
 
             await _staffConnectionRevoker.RevokeAsync(model.UserId);
 

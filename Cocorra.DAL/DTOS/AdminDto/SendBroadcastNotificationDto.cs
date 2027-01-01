@@ -28,6 +28,12 @@ namespace Cocorra.DAL.DTOS.AdminDto
         public Dictionary<string, string>? Data { get; set; }
 
         /// <summary>
+        /// Optional. Decides the picture and where a tap leads. Without it the message looks general.
+        /// </summary>
+        [EnumDataType(typeof(BroadcastKind), ErrorMessage = "Kind must be Room, Good, Remind, Update or Urgent")]
+        public BroadcastKind? Kind { get; set; }
+
+        /// <summary>
         /// Optional status filter (e.g. Active). If null, broadcasts to all non-banned, non-rejected users.
         /// </summary>
         public UserStatus? TargetStatus { get; set; }

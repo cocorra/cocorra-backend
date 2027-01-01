@@ -30,11 +30,15 @@ namespace Cocorra.BLL.Services.AdminService
         private const int MaxBulkStatusBatch = 200;
         private const string UserNotFoundMessage = "User not found";
         private const string AccountDeletedMessage = "User account has already been deleted.";
+        private const string ConcurrentModificationMessage = "The user's status was modified by another request.";
+
+        private readonly record struct UserUpdateOutcome(bool Succeeded, bool IsConcurrencyConflict);
 
         private readonly UserManager<ApplicationUser> _userManager;
         private readonly IUploadVoice _uploadVoice;
         private readonly IEmailService _emailService;
         private readonly string _emailLogoUrl;
+        private readonly string? _publicBaseUrl;
         private readonly IUserRepository _userRepository;
         private readonly IPushNotificationService _pushService;
         private readonly IBlockedDevicesRepository _blockedDevicesRepository;
@@ -62,6 +66,7 @@ namespace Cocorra.BLL.Services.AdminService
             _userManager = userManager;
             _uploadVoice = uploadVoice;
             _emailLogoUrl = EmailTemplates.ResolveLogoUrl(configuration["EmailSettings:LogoUrl"]);
+            _publicBaseUrl = configuration["AppSettings:BaseUrl"];
             _emailService = emailService;
             _userRepository = userRepository;
             _pushService = pushService;
@@ -184,42 +189,36 @@ namespace Cocorra.BLL.Services.AdminService
             var voicePathToDelete = newStatus is UserStatus.Active or UserStatus.Banned or UserStatus.Rejected or UserStatus.ReRecord
                 ? user.VoiceVerificationPath
                 : null;
-
-            user.Status = newStatus;
-            var banLockoutEnd = ApplyStatusMutations(user, newStatus);
-
-            IdentityResult updateResult;
-            try
-            {
-                updateResult = await _userManager.UpdateAsync(user);
-            }
-            catch (DbUpdateConcurrencyException)
-            {
-                return new StatusTransitionOutcome(
-                    false,
-                    oldStatus,
-                    newStatus,
-                    false,
-                    "The user's status was modified by another request.",
-                    IsConcurrencyConflict: true);
-            }
-
-            if (!updateResult.Succeeded)
-                return FailedTransitionOutcome(oldStatus, newStatus, updateResult);
-
-            if (!string.IsNullOrEmpty(voicePathToDelete))
-            {
-                await _uploadVoice.DeleteVoiceAsync(voicePathToDelete, user.Id, $"StatusChange:{newStatus}");
-            }
+            var fcmTokenToNotify = user.FcmToken;
 
             // Rotate security stamp for privileged accounts, terminal bans/rejections, and
             // Active demotions, while keeping plain users' Pending->Active approval tokens intact.
             var shouldRevokeSession = AppRoles.AnyProtectedFromModerators(targetRoles)
                 || newStatus is UserStatus.Banned or UserStatus.Rejected
                 || (oldStatus == UserStatus.Active && newStatus != UserStatus.Active);
+
+            user.Status = newStatus;
+            var banLockoutEnd = ApplyStatusMutations(user, newStatus);
             if (shouldRevokeSession)
             {
-                await _userManager.UpdateSecurityStampAsync(user);
+                user.SecurityStamp = Guid.NewGuid().ToString();
+            }
+
+            var updateOutcome = await TryPersistUserUpdateAsync(user);
+            if (!updateOutcome.Succeeded)
+            {
+                return new StatusTransitionOutcome(
+                    false,
+                    oldStatus,
+                    newStatus,
+                    false,
+                    updateOutcome.IsConcurrencyConflict ? ConcurrentModificationMessage : "Failed to change status",
+                    IsConcurrencyConflict: updateOutcome.IsConcurrencyConflict);
+            }
+
+            if (!string.IsNullOrEmpty(voicePathToDelete))
+            {
+                await _uploadVoice.DeleteVoiceAsync(voicePathToDelete, user.Id, $"StatusChange:{newStatus}");
             }
 
             if (newStatus is UserStatus.Banned or UserStatus.Rejected or UserStatus.Pending or UserStatus.ReRecord)
@@ -230,26 +229,195 @@ namespace Cocorra.BLL.Services.AdminService
             TrackStatusTransitionEvents(user.Id, oldStatus, newStatus, actorUserId, isBulk);
             await PersistStatusNotificationAsync(user, newStatus);
             await TrySendVerificationEmailAsync(user, newStatus);
-            await DispatchStatusPushAndCleanupFcmAsync(user, newStatus, banLockoutEnd);
+            await DispatchStatusPushAsync(fcmTokenToNotify, user.PreferredLanguage, newStatus, banLockoutEnd);
 
             return new StatusTransitionOutcome(true, oldStatus, newStatus, shouldRevokeSession);
         }
 
-        private static StatusTransitionOutcome FailedTransitionOutcome(
-            UserStatus oldStatus,
+        public async Task<StatusTransitionOutcome> ApplyVoiceReviewTransitionAsync(
+            VoiceReviewTarget target,
             UserStatus newStatus,
-            IdentityResult failedResult)
+            Guid actorUserId)
         {
-            var isConcurrencyConflict = failedResult.Errors.Any(e =>
-                string.Equals(e.Code, nameof(IdentityErrorDescriber.ConcurrencyFailure), StringComparison.OrdinalIgnoreCase));
+            if (newStatus is not (UserStatus.Active or UserStatus.ReRecord or UserStatus.Rejected))
+                return new StatusTransitionOutcome(false, target.Status, newStatus, false, "Decision must be Active, ReRecord, or Rejected.");
 
-            return new StatusTransitionOutcome(
-                false,
-                oldStatus,
-                newStatus,
-                false,
-                isConcurrencyConflict ? "The user's status was modified by another request." : "Failed to change status",
-                isConcurrencyConflict);
+            var shouldRevokeSession = newStatus == UserStatus.Rejected;
+            var (affected, protectedRoleIds, hitConcurrencyException) =
+                await ExecuteAtomicVoiceReviewUpdateAsync(target, newStatus, shouldRevokeSession);
+
+            if (hitConcurrencyException)
+                return StaleVoiceReviewOutcome(target.Status, newStatus);
+
+            if (affected == 0)
+                return await ResolveVoiceReviewClaimFailureAsync(target, newStatus, protectedRoleIds);
+
+            DetachTrackedUser(target.UserId);
+            await RunPostVoiceReviewSideEffectsAsync(target, newStatus, actorUserId);
+
+            return new StatusTransitionOutcome(true, UserStatus.Pending, newStatus, shouldRevokeSession);
+        }
+
+        private async Task<(int Affected, List<Guid> ProtectedRoleIds, bool HitConcurrencyException)> ExecuteAtomicVoiceReviewUpdateAsync(
+            VoiceReviewTarget target,
+            UserStatus newStatus,
+            bool shouldRevokeSession)
+        {
+            var nextConcurrencyStamp = Guid.NewGuid().ToString();
+            var nextVoiceVersion = target.VoiceVerificationVersion + 1;
+            var nextSecurityStamp = shouldRevokeSession ? Guid.NewGuid().ToString() : null;
+            List<Guid> protectedRoleIds = new();
+
+            var strategy = _context.Database.CreateExecutionStrategy();
+            try
+            {
+                var affected = await strategy.ExecuteAsync(async () =>
+                {
+                    protectedRoleIds = await GetProtectedRoleIdsAsync();
+
+                    var eligible = _context.Users.Where(u =>
+                        u.Id == target.UserId
+                        && u.Status == UserStatus.Pending
+                        && u.VoiceVerificationVersion == target.VoiceVerificationVersion
+                        && u.VoiceVerificationPath == target.VoiceVerificationPath
+                        && u.ConcurrencyStamp == target.ConcurrencyStamp
+                        && (protectedRoleIds.Count == 0
+                            || !_context.UserRoles.Any(ur => ur.UserId == u.Id && protectedRoleIds.Contains(ur.RoleId))));
+
+                    return newStatus switch
+                    {
+                        UserStatus.Active => await eligible.ExecuteUpdateAsync(s => s
+                            .SetProperty(u => u.Status, UserStatus.Active)
+                            .SetProperty(u => u.LockoutEnabled, false)
+                            .SetProperty(u => u.LockoutEnd, (DateTimeOffset?)null)
+                            .SetProperty(u => u.AccessFailedCount, 0)
+                            .SetProperty(u => u.VoiceVerificationPath, (string?)null)
+                            .SetProperty(u => u.VoiceVerificationSubmittedAtUtc, (DateTime?)null)
+                            .SetProperty(u => u.VoiceVerificationVersion, nextVoiceVersion)
+                            .SetProperty(u => u.ConcurrencyStamp, nextConcurrencyStamp)),
+
+                        UserStatus.Rejected => await eligible.ExecuteUpdateAsync(s => s
+                            .SetProperty(u => u.Status, UserStatus.Rejected)
+                            .SetProperty(u => u.VoiceVerificationPath, (string?)null)
+                            .SetProperty(u => u.VoiceVerificationSubmittedAtUtc, (DateTime?)null)
+                            .SetProperty(u => u.VoiceVerificationVersion, nextVoiceVersion)
+                            .SetProperty(u => u.RefreshToken, (string?)null)
+                            .SetProperty(u => u.RefreshTokenExpiryTime, DateTime.UtcNow)
+                            .SetProperty(u => u.FcmToken, (string?)null)
+                            .SetProperty(u => u.SecurityStamp, nextSecurityStamp)
+                            .SetProperty(u => u.ConcurrencyStamp, nextConcurrencyStamp)),
+
+                        // Preserve VoiceVerificationSubmittedAtUtc on ReRecord so Admin IncludeReRecord
+                        // queue ordering stays anchored to the latest submission until replacement upload.
+                        UserStatus.ReRecord => await eligible.ExecuteUpdateAsync(s => s
+                            .SetProperty(u => u.Status, UserStatus.ReRecord)
+                            .SetProperty(u => u.VoiceVerificationPath, (string?)null)
+                            .SetProperty(u => u.VoiceVerificationVersion, nextVoiceVersion)
+                            .SetProperty(u => u.ConcurrencyStamp, nextConcurrencyStamp)),
+
+                        _ => 0
+                    };
+                });
+
+                return (affected, protectedRoleIds, false);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return (0, protectedRoleIds, true);
+            }
+        }
+
+        private async Task<StatusTransitionOutcome> ResolveVoiceReviewClaimFailureAsync(
+            VoiceReviewTarget target,
+            UserStatus newStatus,
+            List<Guid> protectedRoleIds)
+        {
+            var isNowProtected = protectedRoleIds.Count > 0 && await _context.UserRoles
+                .AsNoTracking()
+                .AnyAsync(ur => ur.UserId == target.UserId && protectedRoleIds.Contains(ur.RoleId));
+
+            return isNowProtected
+                ? new StatusTransitionOutcome(
+                    false,
+                    target.Status,
+                    newStatus,
+                    false,
+                    "Voice review decisions cannot be applied to protected accounts.",
+                    IsProtectedTarget: true)
+                : StaleVoiceReviewOutcome(target.Status, newStatus);
+        }
+
+        private static StatusTransitionOutcome StaleVoiceReviewOutcome(UserStatus oldStatus, UserStatus newStatus) => new(
+            false,
+            oldStatus,
+            newStatus,
+            false,
+            "This voice review item is no longer pending or its recording has changed.",
+            IsConcurrencyConflict: true);
+
+        private async Task RunPostVoiceReviewSideEffectsAsync(
+            VoiceReviewTarget target,
+            UserStatus newStatus,
+            Guid actorUserId)
+        {
+            if (!string.IsNullOrEmpty(target.VoiceVerificationPath))
+            {
+                await _uploadVoice.DeleteVoiceAsync(target.VoiceVerificationPath, target.UserId, $"StatusChange:{newStatus}");
+            }
+
+            if (newStatus is UserStatus.Rejected or UserStatus.ReRecord)
+            {
+                await ReleaseActiveSupportChatsAsync(target.UserId);
+            }
+
+            TrackStatusTransitionEvents(target.UserId, UserStatus.Pending, newStatus, actorUserId, isBulk: false);
+            await PersistStatusNotificationAsync(target.UserId, target.PreferredLanguage, newStatus);
+            await TrySendVerificationEmailAsync(target.Email, target.FirstName, target.PreferredLanguage, newStatus);
+            await DispatchStatusPushAsync(target.FcmToken, target.PreferredLanguage, newStatus, banLockoutEnd: null);
+        }
+
+        private void DetachTrackedUser(Guid userId)
+        {
+            var tracked = _context.ChangeTracker.Entries<ApplicationUser>()
+                .FirstOrDefault(e => e.Entity.Id == userId);
+            if (tracked != null)
+            {
+                tracked.State = EntityState.Detached;
+            }
+        }
+
+        private Task<List<Guid>> GetProtectedRoleIdsAsync()
+        {
+            var names = AppRoles.ProtectedFromModerators.ToList();
+            var normalizedNames = names.Select(n => n.ToUpperInvariant()).ToList();
+
+            return _context.Roles
+                .AsNoTracking()
+                .Where(r => (r.Name != null && names.Contains(r.Name))
+                    || (r.NormalizedName != null && normalizedNames.Contains(r.NormalizedName)))
+                .Select(r => r.Id)
+                .ToListAsync();
+        }
+
+        private async Task<UserUpdateOutcome> TryPersistUserUpdateAsync(ApplicationUser user)
+        {
+            try
+            {
+                var result = await _userManager.UpdateAsync(user);
+                if (result != null && result.Succeeded)
+                    return new UserUpdateOutcome(true, false);
+
+                // Detach on failure so stale modified entities cannot poison subsequent saves in bulk operations.
+                DetachTrackedUser(user.Id);
+                var isConcurrencyConflict = result?.Errors.Any(e =>
+                    string.Equals(e.Code, nameof(IdentityErrorDescriber.ConcurrencyFailure), StringComparison.OrdinalIgnoreCase)) == true;
+                return new UserUpdateOutcome(false, isConcurrencyConflict);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                DetachTrackedUser(user.Id);
+                return new UserUpdateOutcome(false, true);
+            }
         }
 
         private static DateTimeOffset? ApplyStatusMutations(ApplicationUser user, UserStatus newStatus)
@@ -264,6 +432,8 @@ namespace Cocorra.BLL.Services.AdminService
                     user.LockoutEnd = null;
                     user.AccessFailedCount = 0;
                     user.VoiceVerificationPath = null;
+                    user.VoiceVerificationSubmittedAtUtc = null;
+                    user.VoiceVerificationVersion += 1;
                     break;
 
                 case UserStatus.Banned:
@@ -271,16 +441,27 @@ namespace Cocorra.BLL.Services.AdminService
                     banLockoutEnd = DateTimeOffset.MaxValue;
                     user.LockoutEnd = banLockoutEnd;
                     user.VoiceVerificationPath = null;
+                    user.VoiceVerificationSubmittedAtUtc = null;
+                    user.VoiceVerificationVersion += 1;
                     user.RefreshToken = null;
+                    user.RefreshTokenExpiryTime = DateTime.UtcNow;
+                    user.FcmToken = null;
                     break;
 
                 case UserStatus.Rejected:
                     user.VoiceVerificationPath = null;
+                    user.VoiceVerificationSubmittedAtUtc = null;
+                    user.VoiceVerificationVersion += 1;
                     user.RefreshToken = null;
+                    user.RefreshTokenExpiryTime = DateTime.UtcNow;
+                    user.FcmToken = null;
                     break;
 
                 case UserStatus.ReRecord:
+                    // Keep VoiceVerificationSubmittedAtUtc so Admin IncludeReRecord ordering
+                    // stays anchored until the replacement upload sets a new submission time.
                     user.VoiceVerificationPath = null;
+                    user.VoiceVerificationVersion += 1;
                     break;
 
                 case UserStatus.Pending:
@@ -322,15 +503,17 @@ namespace Cocorra.BLL.Services.AdminService
             }
         }
 
-        private async Task PersistStatusNotificationAsync(ApplicationUser user, UserStatus newStatus)
+        private Task PersistStatusNotificationAsync(ApplicationUser user, UserStatus newStatus) =>
+            PersistStatusNotificationAsync(user.Id, user.PreferredLanguage, newStatus);
+
+        private async Task PersistStatusNotificationAsync(Guid userId, string language, UserStatus newStatus)
         {
-            var lang = user.PreferredLanguage;
             Notification? notification = newStatus switch
             {
-                UserStatus.Active => BuildStatusNotification(user.Id, NotificationTexts.AccountActivated(lang), NotificationType.System),
-                UserStatus.Banned => BuildStatusNotification(user.Id, NotificationTexts.AccountSuspended(lang), NotificationType.AdminWarning),
-                UserStatus.Rejected => BuildStatusNotification(user.Id, NotificationTexts.VerificationRejected(lang), NotificationType.System),
-                UserStatus.ReRecord => BuildStatusNotification(user.Id, NotificationTexts.ReRecord(lang), NotificationType.System),
+                UserStatus.Active => BuildStatusNotification(userId, NotificationTexts.AccountActivated(language), NotificationType.System),
+                UserStatus.Banned => BuildStatusNotification(userId, NotificationTexts.AccountSuspended(language), NotificationType.AdminWarning),
+                UserStatus.Rejected => BuildStatusNotification(userId, NotificationTexts.VerificationRejected(language), NotificationType.System),
+                UserStatus.ReRecord => BuildStatusNotification(userId, NotificationTexts.ReRecord(language), NotificationType.System),
                 _ => null
             };
 
@@ -349,65 +532,61 @@ namespace Cocorra.BLL.Services.AdminService
             IsRead = false
         };
 
-        private async Task TrySendVerificationEmailAsync(ApplicationUser user, UserStatus newStatus)
+        private Task TrySendVerificationEmailAsync(ApplicationUser user, UserStatus newStatus) =>
+            TrySendVerificationEmailAsync(user.Email, user.FirstName, user.PreferredLanguage, newStatus);
+
+        private async Task TrySendVerificationEmailAsync(string? email, string? firstName, string language, UserStatus newStatus)
         {
             // Email delivery is best-effort after the status update has already committed.
             try
             {
-                await SendVerificationEmailAsync(user, newStatus);
+                await SendVerificationEmailAsync(email, firstName, language, newStatus);
             }
             catch
             {
             }
         }
 
-        private async Task DispatchStatusPushAndCleanupFcmAsync(
-            ApplicationUser user,
+        private async Task DispatchStatusPushAsync(
+            string? fcmToken,
+            string language,
             UserStatus newStatus,
             DateTimeOffset? banLockoutEnd)
         {
-            if (!string.IsNullOrEmpty(user.FcmToken))
+            if (string.IsNullOrEmpty(fcmToken)) return;
+
+            switch (newStatus)
             {
-                var lang = user.PreferredLanguage;
-                switch (newStatus)
-                {
-                    case UserStatus.Active:
-                        var activatedPush = NotificationTexts.AccountActivatedPush(lang);
-                        await _pushService.SendPushNotificationAsync(
-                            user.FcmToken,
-                            activatedPush.Title,
-                            activatedPush.Body,
-                            new Dictionary<string, string> { { "type", "account_activated" } });
-                        break;
+                case UserStatus.Active:
+                    var activatedPush = NotificationTexts.AccountActivatedPush(language);
+                    await _pushService.SendPushNotificationAsync(
+                        fcmToken,
+                        activatedPush.Title,
+                        activatedPush.Body,
+                        new Dictionary<string, string> { { "type", "account_activated" } });
+                    break;
 
-                    case UserStatus.Banned:
-                        var banData = new Dictionary<string, string> { { "type", "account_locked" } };
-                        if (banLockoutEnd.HasValue)
-                        {
-                            banData["lockout_end"] = banLockoutEnd.Value.UtcDateTime.ToString("O");
-                        }
-                        await _pushService.SendPushNotificationAsync(user.FcmToken, "", "", banData);
-                        break;
+                case UserStatus.Banned:
+                    var banData = new Dictionary<string, string> { { "type", "account_locked" } };
+                    if (banLockoutEnd.HasValue)
+                    {
+                        banData["lockout_end"] = banLockoutEnd.Value.UtcDateTime.ToString("O");
+                    }
+                    await _pushService.SendPushNotificationAsync(fcmToken, "", "", banData);
+                    break;
 
-                    case UserStatus.Rejected:
-                        await _pushService.SendPushNotificationAsync(
-                            user.FcmToken, "", "",
-                            new Dictionary<string, string> { { "type", "account_rejected" } });
-                        break;
+                case UserStatus.Rejected:
+                    await _pushService.SendPushNotificationAsync(
+                        fcmToken, "", "",
+                        new Dictionary<string, string> { { "type", "account_rejected" } });
+                    break;
 
-                    case UserStatus.ReRecord:
-                        var reRecordPush = NotificationTexts.ReRecord(lang);
-                        await _pushService.SendPushNotificationAsync(
-                            user.FcmToken, reRecordPush.Title, reRecordPush.Body,
-                            new Dictionary<string, string> { { "type", "reRecord" } });
-                        break;
-                }
-            }
-
-            if (newStatus is UserStatus.Banned or UserStatus.Rejected)
-            {
-                user.FcmToken = null;
-                await _userManager.UpdateAsync(user);
+                case UserStatus.ReRecord:
+                    var reRecordPush = NotificationTexts.ReRecord(language);
+                    await _pushService.SendPushNotificationAsync(
+                        fcmToken, reRecordPush.Title, reRecordPush.Body,
+                        new Dictionary<string, string> { { "type", "reRecord" } });
+                    break;
             }
         }
 
@@ -471,34 +650,33 @@ namespace Cocorra.BLL.Services.AdminService
             return Success(bulkResult, message: message);
         }
 
-        private async Task SendVerificationEmailAsync(ApplicationUser user, UserStatus newStatus)
+        private async Task SendVerificationEmailAsync(string? email, string? firstName, string language, UserStatus newStatus)
         {
-            if (string.IsNullOrEmpty(user.Email)) return;
+            if (string.IsNullOrEmpty(email)) return;
 
-            var firstName = user.FirstName ?? string.Empty;
-            var language = user.PreferredLanguage;
+            var displayFirstName = firstName ?? string.Empty;
 
             switch (newStatus)
             {
                 case UserStatus.Pending:
                     await _emailService.SendEmailAsync(
-                        user.Email,
+                        email,
                         EmailSubjects.VerificationPending(language),
-                        EmailTemplates.VerificationPending(firstName, _emailLogoUrl, language));
+                        EmailTemplates.VerificationPending(displayFirstName, _emailLogoUrl, language));
                     break;
 
                 case UserStatus.Active:
                     await _emailService.SendEmailAsync(
-                        user.Email,
+                        email,
                         EmailSubjects.AccountVerified(language),
-                        EmailTemplates.AccountVerified(firstName, _emailLogoUrl, language));
+                        EmailTemplates.AccountVerified(displayFirstName, _emailLogoUrl, language));
                     break;
 
                 case UserStatus.ReRecord:
                     await _emailService.SendEmailAsync(
-                        user.Email,
+                        email,
                         EmailSubjects.ReRecordRequired(language),
-                        EmailTemplates.ReRecordRequired(firstName, _emailLogoUrl, language));
+                        EmailTemplates.ReRecordRequired(displayFirstName, _emailLogoUrl, language));
                     break;
 
                 default:
@@ -644,19 +822,22 @@ namespace Cocorra.BLL.Services.AdminService
             var voicePathToDelete = user.VoiceVerificationPath;
 
             user.Status = UserStatus.Banned;
-            await _userManager.SetLockoutEnabledAsync(user, true);
-            await _userManager.SetLockoutEndDateAsync(user, DateTimeOffset.MaxValue);
-            user.RefreshToken = null;
-            user.RefreshTokenExpiryTime = DateTime.UtcNow;
-            user.FcmToken = null;
-            user.VoiceVerificationPath = null;
+            ApplyStatusMutations(user, UserStatus.Banned);
+            user.SecurityStamp = Guid.NewGuid().ToString();
 
-            var updateResult = await _userManager.UpdateAsync(user);
-            if (updateResult.Succeeded && !string.IsNullOrEmpty(voicePathToDelete))
+            var updateOutcome = await TryPersistUserUpdateAsync(user);
+            if (!updateOutcome.Succeeded)
+            {
+                return updateOutcome.IsConcurrencyConflict
+                    ? Conflict<BlockDeviceAndEmailResultDto>(ConcurrentModificationMessage)
+                    : BadRequest<BlockDeviceAndEmailResultDto>("Failed to ban user account.");
+            }
+
+            if (!string.IsNullOrEmpty(voicePathToDelete))
             {
                 await _uploadVoice.DeleteVoiceAsync(voicePathToDelete, user.Id, "DeviceBlock");
             }
-            await _userManager.UpdateSecurityStampAsync(user);
+
             await ReleaseActiveSupportChatsAsync(user.Id);
 
             var devicesBlocked = await _blockedDevicesRepository.BlockAllDevicesForUserAsync(user.Id);
@@ -748,6 +929,7 @@ namespace Cocorra.BLL.Services.AdminService
                     Title = model.Title,
                     Message = body,
                     Type = NotificationType.System,
+                    Kind = model.Kind,
                     IsRead = false,
                     CreatedAt = now
                 }).ToList();
@@ -762,9 +944,7 @@ namespace Cocorra.BLL.Services.AdminService
             {
                 var pushResult = await _pushService.SendMulticastPushNotificationAsync(
                     fcmTokens,
-                    model.Title,
-                    body,
-                    model.Data);
+                    BroadcastPush.From(model, _publicBaseUrl));
 
                 successCount = pushResult.SuccessCount;
                 failureCount = pushResult.FailureCount;
@@ -779,6 +959,7 @@ namespace Cocorra.BLL.Services.AdminService
                 {
                     title = model.Title,
                     body,
+                    kind = model.Kind?.ToString(),
                     targetUsersCount = targetUsers.Count,
                     tokensCount = fcmTokens.Count,
                     successCount,

@@ -155,12 +155,17 @@ public class AdminServiceTests : IDisposable
     {
         var userId = Guid.NewGuid();
         var adminId = Guid.NewGuid();
+        var originalStamp = "stamp-before-ban";
         var user = new ApplicationUser
         {
             Id = userId,
             Status = UserStatus.Active,
             RefreshToken = "token_abc",
-            FcmToken = "fcm_xyz"
+            FcmToken = "fcm_xyz",
+            SecurityStamp = originalStamp,
+            VoiceVerificationPath = "Uploads/Voices/active.m4a",
+            VoiceVerificationSubmittedAtUtc = new DateTime(2026, 8, 1, 10, 0, 0, DateTimeKind.Utc),
+            VoiceVerificationVersion = 1
         };
         _userManagerMock.Setup(m => m.FindByIdAsync(userId.ToString())).ReturnsAsync(user);
         _userManagerMock.Setup(m => m.GetRolesAsync(user)).ReturnsAsync(new List<string> { AppRoles.User });
@@ -172,10 +177,18 @@ public class AdminServiceTests : IDisposable
         Assert.True(result.Succeeded);
         Assert.True(result.SessionRevoked);
         Assert.Equal(UserStatus.Banned, user.Status);
+        Assert.True(user.LockoutEnabled);
+        Assert.Equal(DateTimeOffset.MaxValue, user.LockoutEnd);
         Assert.Null(user.RefreshToken);
         Assert.Null(user.FcmToken);
+        Assert.Null(user.VoiceVerificationPath);
+        Assert.Null(user.VoiceVerificationSubmittedAtUtc);
+        Assert.Equal(2, user.VoiceVerificationVersion);
+        Assert.False(string.IsNullOrWhiteSpace(user.SecurityStamp));
+        Assert.NotEqual(originalStamp, user.SecurityStamp);
 
-        _userManagerMock.Verify(m => m.UpdateSecurityStampAsync(user), Times.Once);
+        _userManagerMock.Verify(m => m.UpdateAsync(user), Times.Once);
+        _userManagerMock.Verify(m => m.UpdateSecurityStampAsync(It.IsAny<ApplicationUser>()), Times.Never);
         _notificationRepoMock.Verify(n => n.AddAsync(It.Is<Notification>(notif =>
             notif.UserId == userId && notif.Type == NotificationType.AdminWarning)), Times.Once);
         _pushServiceMock.Verify(p => p.SendPushNotificationAsync(
@@ -385,12 +398,17 @@ public class AdminServiceTests : IDisposable
     public async Task BlockDeviceAndEmailAsync_ValidUser_BansUserRotatesStampAndBlocksDevice()
     {
         var userId = Guid.NewGuid();
+        var originalStamp = "stamp-before-block";
         var user = new ApplicationUser
         {
             Id = userId,
             Email = "spammer@cocorra.com",
             RefreshToken = "token",
-            FcmToken = "fcm"
+            FcmToken = "fcm",
+            SecurityStamp = originalStamp,
+            VoiceVerificationPath = "Uploads/Voices/spammer.m4a",
+            VoiceVerificationSubmittedAtUtc = new DateTime(2026, 8, 1, 10, 0, 0, DateTimeKind.Utc),
+            VoiceVerificationVersion = 1
         };
         _userManagerMock.Setup(m => m.FindByEmailAsync("spammer@cocorra.com")).ReturnsAsync(user);
         _userManagerMock.Setup(m => m.UpdateAsync(user)).ReturnsAsync(IdentityResult.Success);
@@ -404,11 +422,21 @@ public class AdminServiceTests : IDisposable
 
         Assert.True(result.Succeeded);
         Assert.Equal(UserStatus.Banned, user.Status);
+        Assert.True(user.LockoutEnabled);
+        Assert.Equal(DateTimeOffset.MaxValue, user.LockoutEnd);
         Assert.Null(user.RefreshToken);
         Assert.Null(user.FcmToken);
+        Assert.Null(user.VoiceVerificationPath);
+        Assert.Null(user.VoiceVerificationSubmittedAtUtc);
+        Assert.Equal(2, user.VoiceVerificationVersion);
+        Assert.False(string.IsNullOrWhiteSpace(user.SecurityStamp));
+        Assert.NotEqual(originalStamp, user.SecurityStamp);
         Assert.Equal(2, result.Data!.DevicesBlocked);
 
-        _userManagerMock.Verify(m => m.UpdateSecurityStampAsync(user), Times.Once);
+        _userManagerMock.Verify(m => m.UpdateAsync(user), Times.Once);
+        _userManagerMock.Verify(m => m.SetLockoutEnabledAsync(It.IsAny<ApplicationUser>(), It.IsAny<bool>()), Times.Never);
+        _userManagerMock.Verify(m => m.SetLockoutEndDateAsync(It.IsAny<ApplicationUser>(), It.IsAny<DateTimeOffset?>()), Times.Never);
+        _userManagerMock.Verify(m => m.UpdateSecurityStampAsync(It.IsAny<ApplicationUser>()), Times.Never);
         _blockedDevicesRepoMock.Verify(b => b.BlockAllDevicesForUserAsync(userId), Times.Once);
     }
 
@@ -532,9 +560,7 @@ public class AdminServiceTests : IDisposable
         _pushServiceMock
             .Setup(p => p.SendMulticastPushNotificationAsync(
                 It.Is<IReadOnlyList<string>>(tokens => tokens.Count == 2 && tokens.Contains("fcm_token_1") && tokens.Contains("fcm_token_2")),
-                "Important Update",
-                "App will update tonight",
-                null))
+                new MulticastPush("Important Update", "App will update tonight")))
             .ReturnsAsync(new MulticastPushResult(2, 0, Array.Empty<string>()));
 
         var result = await service.BroadcastNotificationAsync(new SendBroadcastNotificationDto

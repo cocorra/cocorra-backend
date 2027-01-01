@@ -124,6 +124,8 @@ public class AuthorizationPolicyTests : IDisposable
         { typeof(RoomFeedbackController), nameof(RoomFeedbackController.GetAll), new[] { AuthPolicies.AdminOnly } },
         { typeof(RoomInviteController), nameof(RoomInviteController.GetStats), new[] { AuthPolicies.AdminOnly } },
 
+        { typeof(RoomTopicsController), nameof(RoomTopicsController.GetRecentTopics), new[] { AuthPolicies.AdminCoachOrModerator } },
+
         { typeof(PrivateRoomsController), nameof(PrivateRoomsController.GetCreationSuggestions), new[] { AuthPolicies.AdminCoachOrModerator } },
         { typeof(PrivateRoomsController), nameof(PrivateRoomsController.GetShareLink), Array.Empty<string>() },
         { typeof(PrivateRoomsController), nameof(PrivateRoomsController.RegenerateShareLink), Array.Empty<string>() },

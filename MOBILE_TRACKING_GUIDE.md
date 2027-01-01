@@ -131,20 +131,20 @@ We'll bring a concrete, minimal spec to a joint sync before asking for any chang
 
 ---
 
-## 5. 🔒 `X-Device-Id` on login & refresh — **required for device bans to work**
+## 5. 🔒 `X-Device-Id` on register, login & refresh — **required for device bans to work**
 
 This one **is** a task, and it's the only thing gating a moderation feature that's otherwise
 finished on the backend.
 
 Admins can permanently ban an abusive account by email. The backend also blocks every **device**
-that account signed in from — that's what stops a banned user from making a fresh account on the
+that account registered or signed in from — that's what stops a banned user from making a fresh account on the
 same handset. The backend can only do that for devices it has on record, and it learns them from
 a header you send.
 
 ### The contract
 
-Send these on **`POST /Api/V1/Authentication/Login`** and
-**`POST /Api/V1/Authentication/RefreshToken`** (sending them on every request is fine too):
+Send these on **`POST /Api/V1/Authentication/Register`**, **`POST /Api/V1/Authentication/Login`**,
+and **`POST /Api/V1/Authentication/RefreshToken`** (sending them on every request is fine too):
 
 | Header | Required | Example | Notes |
 |---|:---:|---|---|
@@ -160,7 +160,7 @@ Send these on **`POST /Api/V1/Authentication/Login`** and
   junk and a ban blocks a device id the user will never present again. On Android use a persisted
   UUID (generate once, store in secure storage) rather than something that rotates; on iOS
   `identifierForVendor` is fine.
-- **Same value on login and refresh.** They must agree or we'll record two devices for one phone.
+- **Same value on register, login, and refresh.** They must agree or we'll record two devices for one phone.
 - **Max 200 chars**; longer values are truncated.
 - **Don't send the admin dashboard's device id when banning someone.** There's nothing to send —
   the ban endpoint takes only an email now. (This was the original bug: the dashboard would have
@@ -168,7 +168,7 @@ Send these on **`POST /Api/V1/Authentication/Login`** and
 
 ### What happens if you don't send it
 
-Login still works — the header is optional and its absence is never an error. But the account ban
+Registration and login still work — the header is optional and its absence is never an error. But the account ban
 will report `devicesBlocked: 0` and the user can immediately re-register on the same phone. So:
 **no header, no device ban.**
 
@@ -184,7 +184,7 @@ will report `devicesBlocked: 0` and the user can immediately re-register on the 
 |---|---|
 | 🟢 Now | **Nothing** for core metrics — they're automatic. Just don't add duplicate analytics events. |
 | 🟢 Now | Double-check `roomId` passed to `JoinRoom` / `ToggleMic` / `LeaveRoom` is the canonical room GUID. |
-| 🔴 Now | **Send `X-Device-Id` on Login + RefreshToken** (§5). Device bans do nothing until this ships. |
+| 🔴 Now | **Send `X-Device-Id` on Register + Login + RefreshToken** (§5). Device bans do nothing until this ships. |
 | 🟡 Soon | Adopt `POST /api/events/track` for pure UI events (`feature_viewed`, `notification_opened`). No rush. |
 | 🔵 Later | Session-Id header + device context — we'll spec it together. |
 

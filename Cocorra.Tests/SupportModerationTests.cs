@@ -545,7 +545,7 @@ public class SupportModerationTests : IDisposable
 
         Assert.Equal(0, await CountNotificationsAsync(target.Id));
         Assert.Empty(await ReadAuditLogsAsync());
-        _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>()), Times.Never);
+        _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DateTimeOffset?>()), Times.Never);
         _pushServiceMock.Verify(p => p.SendPushNotificationAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, string>>()), Times.Never);
     }
 
@@ -587,7 +587,7 @@ public class SupportModerationTests : IDisposable
 
         Assert.Equal(0, await CountNotificationsAsync(targetAdmin.Id));
         Assert.Empty(await ReadAuditLogsAsync());
-        _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>()), Times.Never);
+        _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DateTimeOffset?>()), Times.Never);
     }
 
     [Theory]
@@ -631,7 +631,7 @@ public class SupportModerationTests : IDisposable
             case AdminReportAction.WarnUser:
                 Assert.Equal(UserStatus.Active, persistedUser.Status);
                 Assert.Equal(1, await CountNotificationsAsync(plainUser.Id));
-                _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>()), Times.Never);
+                _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DateTimeOffset?>()), Times.Never);
                 break;
 
             case AdminReportAction.Mute24h:
@@ -640,7 +640,9 @@ public class SupportModerationTests : IDisposable
                 Assert.NotNull(persistedUser.LockoutEnd);
                 Assert.True(persistedUser.LockoutEnd > DateTimeOffset.UtcNow.AddHours(23));
                 Assert.Equal(1, await CountNotificationsAsync(plainUser.Id));
-                _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(plainUser.Id, It.IsAny<string>()), Times.Once);
+                _realTimeNotifierMock.Verify(
+                    n => n.ForceLogoutAsync(plainUser.Id, It.IsAny<string>(), It.Is<DateTimeOffset?>(d => d.HasValue && d.Value > DateTimeOffset.UtcNow.AddHours(23))),
+                    Times.Once);
                 break;
 
             case AdminReportAction.BanUser:
@@ -652,7 +654,9 @@ public class SupportModerationTests : IDisposable
                 Assert.Null(persistedUser.FcmToken);
                 Assert.NotEqual(originalStamp, persistedUser.SecurityStamp);
                 Assert.Equal(1, await CountNotificationsAsync(plainUser.Id));
-                _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(plainUser.Id, It.IsAny<string>()), Times.Once);
+                _realTimeNotifierMock.Verify(
+                    n => n.ForceLogoutAsync(plainUser.Id, It.IsAny<string>(), It.Is<DateTimeOffset?>(d => d.HasValue && d.Value > DateTimeOffset.UtcNow.AddYears(99))),
+                    Times.Once);
                 break;
 
             case AdminReportAction.RejectReport:
@@ -702,7 +706,9 @@ public class SupportModerationTests : IDisposable
         Assert.Equal(UserStatus.Banned, persistedUser.Status);
         Assert.NotEqual(originalStamp, persistedUser.SecurityStamp);
         Assert.Null(persistedUser.RefreshToken);
-        _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(targetModerator.Id, It.IsAny<string>()), Times.Once);
+        _realTimeNotifierMock.Verify(
+            n => n.ForceLogoutAsync(targetModerator.Id, It.IsAny<string>(), It.Is<DateTimeOffset?>(d => d.HasValue && d.Value > DateTimeOffset.UtcNow.AddYears(99))),
+            Times.Once);
 
         var audit = Assert.Single(await ReadAuditLogsAsync());
         Assert.Equal(AuditActions.ReportActionTaken, audit.Action);
@@ -744,7 +750,7 @@ public class SupportModerationTests : IDisposable
         Assert.Equal(UserStatus.Active, persistedUser.Status);
         Assert.Equal(originalStamp, persistedUser.SecurityStamp);
         Assert.Empty(await ReadAuditLogsAsync());
-        _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>()), Times.Never);
+        _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DateTimeOffset?>()), Times.Never);
     }
 
     [Theory]
@@ -1064,7 +1070,7 @@ public class SupportModerationTests : IDisposable
 
         Assert.Equal(0, await CountNotificationsAsync(applicant.Id));
         Assert.Empty(await ReadAuditLogsAsync());
-        _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>()), Times.Never);
+        _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DateTimeOffset?>()), Times.Never);
     }
 
     [Theory]
@@ -1213,7 +1219,7 @@ public class SupportModerationTests : IDisposable
 
         Assert.Equal(0, await CountNotificationsAsync(target.Id));
         Assert.Empty(await ReadAuditLogsAsync());
-        _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>()), Times.Never);
+        _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DateTimeOffset?>()), Times.Never);
     }
 
     [Fact]
@@ -1469,7 +1475,7 @@ public class SupportModerationTests : IDisposable
 
         Assert.Equal(0, await CountNotificationsAsync(multiRoleAdmin.Id));
         Assert.Empty(await ReadAuditLogsAsync());
-        _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>()), Times.Never);
+        _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DateTimeOffset?>()), Times.Never);
         _pushServiceMock.Verify(
             p => p.SendPushNotificationAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, string>>()),
             Times.Never);
@@ -1665,7 +1671,7 @@ public class SupportModerationTests : IDisposable
             Assert.Equal(UserStatus.Active, persistedUser.Status);
             Assert.Equal(originalStamp, persistedUser.SecurityStamp);
             Assert.Equal(0, await CountNotificationsAsync(plainReported.Id));
-            _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>()), Times.Never);
+            _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DateTimeOffset?>()), Times.Never);
 
             var adminList = await service.GetFilteredReportsAsync(null, null, 1, 10, callerIsAdmin: true);
             Assert.Equal(1, adminList.TotalCount);
@@ -1710,6 +1716,506 @@ public class SupportModerationTests : IDisposable
             var adminDetail = await service.GetReportByIdAsync(report.Id, adminReporter.Id, callerIsAdmin: true);
             Assert.True(adminDetail.Succeeded);
             Assert.Equal("Hana CoachHost", adminDetail.Data!.ReportedRoomHostName);
+        }
+    }
+
+    [Theory]
+    [InlineData(AdminReportAction.Mute24h)]
+    [InlineData(AdminReportAction.BanUser)]
+    public async Task TakeActionOnReportAsync_Mute24hAndBanUser_UseSingleLockoutEndAcrossDbForceLogoutAndPush(
+        AdminReportAction action)
+    {
+        var reporter = await CreateUserWithRoleAsync(AppRoles.User, "reporter");
+        var target = await CreateUserWithRoleAsync(AppRoles.User, "lockouttarget");
+        var report = await SeedReportAsync(reporter.Id, target.Id);
+
+        DateTimeOffset? forceLogoutLockoutEnd = null;
+        Dictionary<string, string>? pushedData = null;
+
+        _realTimeNotifierMock
+            .Setup(n => n.ForceLogoutAsync(target.Id, It.IsAny<string>(), It.IsAny<DateTimeOffset?>()))
+            .Callback<Guid, string, DateTimeOffset?>((_, _, end) => forceLogoutLockoutEnd = end)
+            .Returns(Task.CompletedTask);
+        _pushServiceMock
+            .Setup(p => p.SendPushNotificationAsync(
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<Dictionary<string, string>>()))
+            .Callback<string, string, string, Dictionary<string, string>>((_, _, _, data) => pushedData = data)
+            .Returns(Task.CompletedTask);
+
+        var (scope, service, _, _) = CreateHarness();
+        using (scope)
+        {
+            var result = await service.TakeActionOnReportAsync(
+                report.Id,
+                new TakeReportActionDto { Action = action, Reason = "Confirmed violation" },
+                Guid.NewGuid(),
+                callerIsAdmin: true);
+
+            Assert.True(result.Succeeded);
+        }
+
+        var persistedUser = await ReadUserAsync(target.Id);
+        Assert.NotNull(persistedUser.LockoutEnd);
+        Assert.NotNull(forceLogoutLockoutEnd);
+        Assert.NotNull(pushedData);
+        Assert.Equal(persistedUser.LockoutEnd.Value, forceLogoutLockoutEnd.Value);
+        Assert.Equal(persistedUser.LockoutEnd.Value.UtcDateTime.ToString("O"), pushedData!["lockout_end"]);
+        Assert.Equal(forceLogoutLockoutEnd.Value.UtcDateTime.ToString("O"), pushedData["lockout_end"]);
+    }
+
+    [Fact]
+    public async Task TakeActionOnReportAsync_BanUser_CommitsBanClearedTokensAndNewSecurityStampBeforeForceLogout()
+    {
+        var reporter = await CreateUserWithRoleAsync(AppRoles.User, "reporter");
+        var target = await CreateUserWithRoleAsync(AppRoles.User, "banorder");
+        var originalStamp = target.SecurityStamp;
+        var originalFcm = target.FcmToken!;
+        var report = await SeedReportAsync(reporter.Id, target.Id);
+
+        ApplicationUser? userSnapshotAtForceLogout = null;
+        DateTimeOffset? signalLockoutEnd = null;
+        string? pushedFcmToken = null;
+        Dictionary<string, string>? pushedData = null;
+
+        _realTimeNotifierMock
+            .Setup(n => n.ForceLogoutAsync(target.Id, It.IsAny<string>(), It.IsAny<DateTimeOffset?>()))
+            .Callback<Guid, string, DateTimeOffset?>((_, _, end) =>
+            {
+                signalLockoutEnd = end;
+                userSnapshotAtForceLogout = ReadUserAsync(target.Id).GetAwaiter().GetResult();
+            })
+            .Returns(Task.CompletedTask);
+        _pushServiceMock
+            .Setup(p => p.SendPushNotificationAsync(
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<Dictionary<string, string>>()))
+            .Callback<string, string, string, Dictionary<string, string>>((token, _, _, data) =>
+            {
+                pushedFcmToken = token;
+                pushedData = data;
+            })
+            .Returns(Task.CompletedTask);
+
+        var (scope, service, _, _) = CreateHarness();
+        using (scope)
+        {
+            var result = await service.TakeActionOnReportAsync(
+                report.Id,
+                new TakeReportActionDto { Action = AdminReportAction.BanUser, Reason = "Severe abuse" },
+                Guid.NewGuid(),
+                callerIsAdmin: true);
+
+            Assert.True(result.Succeeded);
+        }
+
+        Assert.NotNull(userSnapshotAtForceLogout);
+        Assert.NotNull(signalLockoutEnd);
+        Assert.Equal(UserStatus.Banned, userSnapshotAtForceLogout!.Status);
+        Assert.True(userSnapshotAtForceLogout.LockoutEnabled);
+        Assert.Equal(signalLockoutEnd.Value, userSnapshotAtForceLogout.LockoutEnd);
+        Assert.Null(userSnapshotAtForceLogout.RefreshToken);
+        Assert.True(userSnapshotAtForceLogout.RefreshTokenExpiryTime <= DateTime.UtcNow);
+        Assert.Null(userSnapshotAtForceLogout.FcmToken);
+        Assert.NotEqual(originalStamp, userSnapshotAtForceLogout.SecurityStamp);
+
+        Assert.Equal(originalFcm, pushedFcmToken);
+        Assert.Equal(signalLockoutEnd.Value.UtcDateTime.ToString("O"), pushedData!["lockout_end"]);
+    }
+
+    [Fact]
+    public async Task TakeActionOnReportAsync_Mute24h_CommitsLockoutBeforeForceLogoutAndKeepsRefreshToken()
+    {
+        var reporter = await CreateUserWithRoleAsync(AppRoles.User, "reporter");
+        var target = await CreateUserWithRoleAsync(AppRoles.User, "muteorder");
+        var originalRefreshToken = target.RefreshToken;
+        var report = await SeedReportAsync(reporter.Id, target.Id);
+
+        ApplicationUser? userSnapshotAtForceLogout = null;
+        DateTimeOffset? signalLockoutEnd = null;
+
+        _realTimeNotifierMock
+            .Setup(n => n.ForceLogoutAsync(target.Id, It.IsAny<string>(), It.IsAny<DateTimeOffset?>()))
+            .Callback<Guid, string, DateTimeOffset?>((_, _, end) =>
+            {
+                signalLockoutEnd = end;
+                userSnapshotAtForceLogout = ReadUserAsync(target.Id).GetAwaiter().GetResult();
+            })
+            .Returns(Task.CompletedTask);
+
+        var (scope, service, _, _) = CreateHarness();
+        using (scope)
+        {
+            var result = await service.TakeActionOnReportAsync(
+                report.Id,
+                new TakeReportActionDto { Action = AdminReportAction.Mute24h, Reason = "Cooling-off suspension" },
+                Guid.NewGuid(),
+                callerIsAdmin: true);
+
+            Assert.True(result.Succeeded);
+        }
+
+        Assert.NotNull(userSnapshotAtForceLogout);
+        Assert.NotNull(signalLockoutEnd);
+        Assert.Equal(UserStatus.Active, userSnapshotAtForceLogout!.Status);
+        Assert.True(userSnapshotAtForceLogout.LockoutEnabled);
+        Assert.Equal(signalLockoutEnd.Value, userSnapshotAtForceLogout.LockoutEnd);
+        Assert.Equal(originalRefreshToken, userSnapshotAtForceLogout.RefreshToken);
+    }
+
+    [Theory]
+    [InlineData(AdminReportAction.Mute24h)]
+    [InlineData(AdminReportAction.BanUser)]
+    public async Task TakeActionOnReportAsync_WhenUpdateAsyncFailsConcurrently_Returns409LeavesEverythingUntouchedAndRetrySucceeds(
+        AdminReportAction action)
+    {
+        var tempDbPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"cocorra-report-conflict-{Guid.NewGuid():N}.db");
+        var connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = tempDbPath,
+            Pooling = false,
+            DefaultTimeout = 30
+        }.ToString();
+
+        ServiceProvider? mainProvider = null;
+        ServiceProvider? racingProvider = null;
+        try
+        {
+            ServiceProvider BuildProvider(Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor? interceptor = null)
+            {
+                var sc = new ServiceCollection();
+                sc.AddLogging();
+                sc.AddDbContext<AppDbContext>(options =>
+                {
+                    options.UseSqlite(connectionString);
+                    if (interceptor != null)
+                        options.AddInterceptors(interceptor);
+                });
+                sc.AddIdentity<ApplicationUser, IdentityRole<Guid>>(options =>
+                {
+                    options.User.RequireUniqueEmail = false;
+                    options.Lockout.AllowedForNewUsers = false;
+                })
+                .AddEntityFrameworkStores<AppDbContext>()
+                .AddDefaultTokenProviders();
+                return sc.BuildServiceProvider();
+            }
+
+            mainProvider = BuildProvider();
+            using (var initScope = mainProvider.CreateScope())
+            {
+                var initDb = initScope.ServiceProvider.GetRequiredService<AppDbContext>();
+                initDb.Database.EnsureCreated();
+                await initDb.Database.ExecuteSqlRawAsync("PRAGMA journal_mode=WAL;");
+                var roleMgr = initScope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole<Guid>>>();
+                foreach (var role in AppRoles.All)
+                    await roleMgr.CreateAsync(new IdentityRole<Guid>(role));
+            }
+
+            Guid reporterId;
+            Guid targetId;
+            Guid reportId;
+            string originalStamp;
+            const string voicePath = "Uploads/Voices/concurrent-target.m4a";
+            using (var seedScope = mainProvider.CreateScope())
+            {
+                var um = seedScope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+                var db = seedScope.ServiceProvider.GetRequiredService<AppDbContext>();
+                var reporter = new ApplicationUser { UserName = "rep", Email = "rep@t.test", Status = UserStatus.Active };
+                var target = new ApplicationUser
+                {
+                    UserName = "tgt",
+                    Email = "tgt@t.test",
+                    Status = UserStatus.Active,
+                    RefreshToken = "rt-original",
+                    FcmToken = "fcm-original",
+                    VoiceVerificationPath = voicePath
+                };
+                Assert.True((await um.CreateAsync(reporter)).Succeeded);
+                Assert.True((await um.AddToRoleAsync(reporter, AppRoles.User)).Succeeded);
+                Assert.True((await um.CreateAsync(target)).Succeeded);
+                Assert.True((await um.AddToRoleAsync(target, AppRoles.User)).Succeeded);
+                reporterId = reporter.Id;
+                targetId = target.Id;
+                originalStamp = target.SecurityStamp!;
+
+                var report = new Report
+                {
+                    Id = Guid.NewGuid(),
+                    ReporterId = reporterId,
+                    ReportedUserId = targetId,
+                    Category = ReportCategory.Harassment,
+                    Description = "Abuse",
+                    Status = "Open",
+                    StatusCode = ReportStatus.Open,
+                    CreatedAt = DateTime.UtcNow
+                };
+                db.Reports.Add(report);
+                await db.SaveChangesAsync();
+                reportId = report.Id;
+            }
+
+            var notifierMock = new Mock<IRealTimeNotifier>();
+            var pushMock = new Mock<IPushNotificationService>();
+            var voiceMock = new Mock<IUploadVoice>();
+            var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["AppSettings:BaseUrl"] = "https://api.example.com" }).Build();
+
+            SupportService CreateService(IServiceScope scope)
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                return new SupportService(
+                    new SupportRepository(db),
+                    _uploadImageMock.Object,
+                    voiceMock.Object,
+                    scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>(),
+                    new NotificationRepository(db),
+                    notifierMock.Object,
+                    pushMock.Object,
+                    _eventTrackerMock.Object,
+                    NullLogger<SupportService>.Instance,
+                    _fileUrls,
+                    config,
+                    new AuditLogService(new AuditLogRepository(db), _httpContextAccessorMock.Object, NullLogger<AuditLogService>.Instance));
+            }
+
+            var interceptor = new OneShotBeforeSaveInterceptor(async () =>
+            {
+                using var otherScope = mainProvider.CreateScope();
+                var otherUm = otherScope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+                var concurrentTarget = (await otherUm.FindByIdAsync(targetId.ToString()))!;
+                concurrentTarget.Bio = "Edited concurrently";
+                Assert.True((await otherUm.UpdateAsync(concurrentTarget)).Succeeded);
+            });
+
+            racingProvider = BuildProvider(interceptor);
+            using (var firstScope = racingProvider.CreateScope())
+            {
+                var firstResult = await CreateService(firstScope).TakeActionOnReportAsync(
+                    reportId,
+                    new TakeReportActionDto { Action = action, Reason = "Confirmed violation" },
+                    Guid.NewGuid(),
+                    callerIsAdmin: true);
+
+                Assert.False(firstResult.Succeeded);
+                Assert.Equal(HttpStatusCode.Conflict, firstResult.StatusCode);
+            }
+
+            using (var checkScope = mainProvider.CreateScope())
+            {
+                var db = checkScope.ServiceProvider.GetRequiredService<AppDbContext>();
+                var persistedReport = await db.Reports.AsNoTracking().SingleAsync(r => r.Id == reportId);
+                Assert.Equal("Open", persistedReport.Status);
+                Assert.Equal(ReportStatus.Open, persistedReport.StatusCode);
+                Assert.Null(persistedReport.ResolvedAt);
+
+                var persistedUser = await db.Users.AsNoTracking().SingleAsync(u => u.Id == targetId);
+                Assert.Equal(UserStatus.Active, persistedUser.Status);
+                Assert.False(persistedUser.LockoutEnabled);
+                Assert.Null(persistedUser.LockoutEnd);
+                Assert.Equal("rt-original", persistedUser.RefreshToken);
+                Assert.Equal("fcm-original", persistedUser.FcmToken);
+                Assert.Equal(voicePath, persistedUser.VoiceVerificationPath);
+                Assert.Equal(originalStamp, persistedUser.SecurityStamp);
+
+                Assert.Empty(await db.Notifications.AsNoTracking().Where(n => n.UserId == targetId).ToListAsync());
+                Assert.Empty(await db.AuditLogs.AsNoTracking().ToListAsync());
+            }
+
+            notifierMock.Verify(n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DateTimeOffset?>()), Times.Never);
+            pushMock.Verify(p => p.SendPushNotificationAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, string>>()), Times.Never);
+            voiceMock.Verify(v => v.DeleteVoiceAsync(It.IsAny<string?>(), It.IsAny<Guid?>(), It.IsAny<string>()), Times.Never);
+
+            using (var retryScope = mainProvider.CreateScope())
+            {
+                var retryResult = await CreateService(retryScope).TakeActionOnReportAsync(
+                    reportId,
+                    new TakeReportActionDto { Action = action, Reason = "Retry after conflict" },
+                    Guid.NewGuid(),
+                    callerIsAdmin: true);
+
+                Assert.True(retryResult.Succeeded);
+                Assert.Equal(HttpStatusCode.OK, retryResult.StatusCode);
+            }
+
+            using (var afterRetryScope = mainProvider.CreateScope())
+            {
+                var db = afterRetryScope.ServiceProvider.GetRequiredService<AppDbContext>();
+                var persistedReport = await db.Reports.AsNoTracking().SingleAsync(r => r.Id == reportId);
+                Assert.Equal(ReportStatus.Resolved, persistedReport.StatusCode);
+                Assert.Single(await db.Notifications.AsNoTracking().Where(n => n.UserId == targetId).ToListAsync());
+                Assert.Single(await db.AuditLogs.AsNoTracking().ToListAsync());
+            }
+        }
+        finally
+        {
+            racingProvider?.Dispose();
+            mainProvider?.Dispose();
+            foreach (var path in new[] { tempDbPath, tempDbPath + "-wal", tempDbPath + "-shm" })
+            {
+                try { System.IO.File.Delete(path); }
+                catch (System.IO.IOException) { }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task TakeActionOnReportAsync_BanUser_WhenNotificationWriteFails_UserIsAlreadyBannedAndVoiceFileAlreadyDeleted()
+    {
+        var reporter = await CreateUserWithRoleAsync(AppRoles.User, "reporter");
+        var target = await CreateUserWithRoleAsync(AppRoles.User, "notif-fail-target");
+        const string voicePath = "Uploads/Voices/ban-me.m4a";
+        using (var prepScope = _services.CreateScope())
+        {
+            var um = prepScope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+            var loaded = (await um.FindByIdAsync(target.Id.ToString()))!;
+            loaded.VoiceVerificationPath = voicePath;
+            Assert.True((await um.UpdateAsync(loaded)).Succeeded);
+        }
+
+        var report = await SeedReportAsync(reporter.Id, target.Id);
+        var failingNotifRepo = new Mock<INotificationRepository>();
+        failingNotifRepo
+            .Setup(n => n.AddAsync(It.IsAny<Notification>()))
+            .ThrowsAsync(new InvalidOperationException("Notification table unavailable"));
+
+        using (var scope = _services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var service = new SupportService(
+                new SupportRepository(db),
+                _uploadImageMock.Object,
+                _uploadVoiceMock.Object,
+                scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>(),
+                failingNotifRepo.Object,
+                _realTimeNotifierMock.Object,
+                _pushServiceMock.Object,
+                _eventTrackerMock.Object,
+                NullLogger<SupportService>.Instance,
+                _fileUrls,
+                new ConfigurationBuilder().Build());
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() => service.TakeActionOnReportAsync(
+                report.Id,
+                new TakeReportActionDto { Action = AdminReportAction.BanUser, Reason = "Severe violation" },
+                Guid.NewGuid(),
+                callerIsAdmin: true));
+        }
+
+        var persisted = await ReadUserAsync(target.Id);
+        Assert.Equal(UserStatus.Banned, persisted.Status);
+        Assert.True(persisted.LockoutEnabled);
+        Assert.Null(persisted.RefreshToken);
+        Assert.Null(persisted.VoiceVerificationPath);
+        _uploadVoiceMock.Verify(v => v.DeleteVoiceAsync(voicePath, target.Id, "ReportBan"), Times.Once);
+    }
+
+    [Fact]
+    public async Task TakeActionOnReportAsync_Mute24hOnBannedAccount_Returns409AndLeavesLockoutEndAndReportUntouched()
+    {
+        var reporter = await CreateUserWithRoleAsync(AppRoles.User, "reporter");
+        var banned = await CreateUserWithRoleAsync(AppRoles.User, "alreadybanned", UserStatus.Banned);
+        using (var prepScope = _services.CreateScope())
+        {
+            var um = prepScope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+            var loaded = (await um.FindByIdAsync(banned.Id.ToString()))!;
+            loaded.LockoutEnabled = true;
+            loaded.LockoutEnd = DateTimeOffset.MaxValue;
+            Assert.True((await um.UpdateAsync(loaded)).Succeeded);
+        }
+
+        var report = await SeedReportAsync(reporter.Id, banned.Id);
+
+        var (scope, service, _, _) = CreateHarness();
+        using (scope)
+        {
+            var result = await service.TakeActionOnReportAsync(
+                report.Id,
+                new TakeReportActionDto { Action = AdminReportAction.Mute24h, Reason = "Late mute attempt" },
+                Guid.NewGuid(),
+                callerIsAdmin: true);
+
+            Assert.False(result.Succeeded);
+            Assert.Equal(HttpStatusCode.Conflict, result.StatusCode);
+        }
+
+        var persistedUser = await ReadUserAsync(banned.Id);
+        Assert.Equal(UserStatus.Banned, persistedUser.Status);
+        Assert.Equal(DateTimeOffset.MaxValue, persistedUser.LockoutEnd);
+
+        var persistedReport = await ReadReportAsync(report.Id);
+        Assert.Equal(ReportStatus.Open, persistedReport.StatusCode);
+        Assert.Equal(0, await CountNotificationsAsync(banned.Id));
+        Assert.Empty(await ReadAuditLogsAsync());
+        _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DateTimeOffset?>()), Times.Never);
+        _pushServiceMock.Verify(p => p.SendPushNotificationAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, string>>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task TakeActionOnReportAsync_Mute24hWhenLongerLockoutActive_KeepsLongerEndInDbForceLogoutAndPush()
+    {
+        var reporter = await CreateUserWithRoleAsync(AppRoles.User, "reporter");
+        var target = await CreateUserWithRoleAsync(AppRoles.User, "longlock");
+        var longerLockoutEnd = DateTimeOffset.UtcNow.AddDays(7);
+        using (var prepScope = _services.CreateScope())
+        {
+            var um = prepScope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+            var loaded = (await um.FindByIdAsync(target.Id.ToString()))!;
+            loaded.LockoutEnabled = true;
+            loaded.LockoutEnd = longerLockoutEnd;
+            Assert.True((await um.UpdateAsync(loaded)).Succeeded);
+        }
+
+        var report = await SeedReportAsync(reporter.Id, target.Id);
+        DateTimeOffset? forceLogoutEnd = null;
+        Dictionary<string, string>? pushedData = null;
+
+        _realTimeNotifierMock
+            .Setup(n => n.ForceLogoutAsync(target.Id, It.IsAny<string>(), It.IsAny<DateTimeOffset?>()))
+            .Callback<Guid, string, DateTimeOffset?>((_, _, end) => forceLogoutEnd = end)
+            .Returns(Task.CompletedTask);
+        _pushServiceMock
+            .Setup(p => p.SendPushNotificationAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, string>>()))
+            .Callback<string, string, string, Dictionary<string, string>>((_, _, _, data) => pushedData = data)
+            .Returns(Task.CompletedTask);
+
+        var (scope, service, _, _) = CreateHarness();
+        using (scope)
+        {
+            var result = await service.TakeActionOnReportAsync(
+                report.Id,
+                new TakeReportActionDto { Action = AdminReportAction.Mute24h, Reason = "Second offense while locked" },
+                Guid.NewGuid(),
+                callerIsAdmin: true);
+
+            Assert.True(result.Succeeded);
+        }
+
+        var persisted = await ReadUserAsync(target.Id);
+        Assert.Equal(longerLockoutEnd, persisted.LockoutEnd);
+        Assert.Equal(longerLockoutEnd, forceLogoutEnd);
+        Assert.Equal(longerLockoutEnd.UtcDateTime.ToString("O"), pushedData!["lockout_end"]);
+    }
+
+    private sealed class OneShotBeforeSaveInterceptor : Microsoft.EntityFrameworkCore.Diagnostics.SaveChangesInterceptor
+    {
+        private readonly Func<Task> _action;
+        private int _fired;
+
+        public OneShotBeforeSaveInterceptor(Func<Task> action) => _action = action;
+
+        public override async ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int>> SavingChangesAsync(
+            Microsoft.EntityFrameworkCore.Diagnostics.DbContextEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int> result,
+            System.Threading.CancellationToken cancellationToken = default)
+        {
+            if (System.Threading.Interlocked.Exchange(ref _fired, 1) == 0)
+                await _action();
+
+            return result;
         }
     }
 }

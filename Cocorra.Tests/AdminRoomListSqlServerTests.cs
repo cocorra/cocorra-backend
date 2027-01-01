@@ -91,7 +91,11 @@ public sealed class AdminRoomListSqlServerTests : IClassFixture<AdminRoomListSql
         queue.Status = null;
         Assert.Empty((await repository.GetPendingVoiceReviewsAsync(1, 1, queue)).Items);
         queue.IncludeReRecord = true;
-        Assert.Equal(1, (await repository.GetPendingVoiceReviewsAsync(1, 1, queue)).TotalCount);
+        Assert.Equal(0, (await repository.GetPendingVoiceReviewsAsync(1, 1, queue)).TotalCount);
+        Assert.Equal(reviewer.Id, Assert.Single((await repository.GetPendingVoiceReviewsAsync(1, 1, queue, true)).Items).UserId);
+        queue.Search = null;
+        Assert.Equal(0, (await repository.GetPendingVoiceReviewsAsync(1, 1, queue)).TotalCount);
+        Assert.Equal(reviewer.Id, Assert.Single((await repository.GetPendingVoiceReviewsAsync(1, 1, queue, true)).Items).UserId);
     }
 
     internal static async Task AssertModerationFilters(AppDbContext context)

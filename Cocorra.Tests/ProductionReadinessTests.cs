@@ -608,6 +608,10 @@ public class ProductionReadinessTests
                     IsMuted = true,
                     TotalSpokenSeconds = 0
                 });
+            _roomRepo.Setup(r => r.TryUnmuteSpeakerTurnAsync(
+                    It.IsAny<UnmuteSpeakerTurnRequest>(),
+                    It.IsAny<CancellationToken>()))
+                .ReturnsAsync(true);
         }
 
         public void AssertClientWasNotified(string method)

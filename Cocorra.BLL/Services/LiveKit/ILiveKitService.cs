@@ -76,4 +76,12 @@ public interface ILiveKitService
     /// </para>
     /// </summary>
     Task<bool> EnsureRoomExistsAsync(Guid roomId, TimeSpan emptyTimeout);
+
+    /// <summary>
+    /// Mutes the participant's published microphone track(s) on the media server without
+    /// revoking publish permission, so extra time granted by the host still lets them unmute.
+    /// Treats a missing room, participant, or track as already muted (no error).
+    /// Bounded to 3 seconds across both calls; throws <see cref="TimeoutException"/> on timeout.
+    /// </summary>
+    Task MuteParticipantMicrophoneAsync(Guid roomId, Guid userId, CancellationToken ct = default);
 }

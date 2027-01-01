@@ -12,7 +12,7 @@ namespace Cocorra.DAL.DTOS.AdminDto
 
         /// <summary>
         /// How many of the user's registered devices are now blocked. Zero is a legitimate
-        /// outcome (the user never logged in from a client that sends X-Device-Id) and the
+        /// outcome (the user never registered or logged in from a client that sends X-Device-Id) and the
         /// dashboard must surface it rather than implying devices were blocked.
         /// </summary>
         public int DevicesBlocked { get; set; }

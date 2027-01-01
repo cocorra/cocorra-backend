@@ -8,7 +8,7 @@ namespace Cocorra.DAL.Models
     /// <summary>
     /// Doubles as the device registry and the device blocklist.
     /// A row with IsBlocked=false is a device we have seen this user authenticate from
-    /// (written on login/refresh); IsBlocked=true is a device an admin has banned.
+    /// (written on registration, login, or refresh); IsBlocked=true is a device an admin has banned.
     /// Enforcement (DeviceBlockingMiddleware) only ever matches on IsBlocked=true, so
     /// registry rows are inert until a block promotes them.
     /// </summary>
@@ -21,7 +21,7 @@ namespace Cocorra.DAL.Models
         public string? DeviceOs { get; set; }
 
         /// <summary>
-        /// Defaults to false: rows are now created on ordinary login, so a forgotten
+        /// Defaults to false: rows are created on registration, login, and refresh, so a forgotten
         /// assignment must fail towards "not blocked" rather than locking out an innocent user.
         /// Every blocking path sets this explicitly.
         /// </summary>
@@ -30,7 +30,7 @@ namespace Cocorra.DAL.Models
         /// <summary>When the block was applied. Null while the row is only a registration.</summary>
         public DateTime? BlockedAt { get; set; }
 
-        /// <summary>Last time this user authenticated from this device. Refreshed on login/refresh.</summary>
+        /// <summary>Last time this user authenticated from this device. Recorded on registration and refreshed on login/refresh.</summary>
         public DateTime? LastSeenAt { get; set; }
 
         public Guid ApplicationUserId { get; set; }

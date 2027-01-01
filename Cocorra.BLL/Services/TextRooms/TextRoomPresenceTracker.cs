@@ -11,33 +11,35 @@ namespace Cocorra.BLL.Services.TextRooms
         // Structural mutations span three indices; synchronizing writes preserves cross-index
         // invariants while GetOnlineCount/IsOnline/GetGlobalOnlineUserCount stay lock-free O(1).
         private readonly Lock _sync = new();
-        private readonly ConcurrentDictionary<Guid, ConcurrentDictionary<Guid, HashSet<string>>> _rooms = new();
+        private readonly ConcurrentDictionary<Guid, ConcurrentDictionary<Guid, Dictionary<string, bool>>> _rooms = new();
         private readonly ConcurrentDictionary<string, HashSet<(Guid RoomId, Guid UserId)>> _connections = new(StringComparer.Ordinal);
         private readonly ConcurrentDictionary<Guid, int> _userRoomCounts = new();
 
-        public bool AddConnection(Guid roomId, Guid userId, string connectionId)
+        public TextRoomPresenceAddition AddConnection(Guid roomId, Guid userId, string connectionId, bool isStaff = false)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(connectionId);
 
             lock (_sync)
             {
-                var roomUsers = _rooms.GetOrAdd(roomId, static _ => new ConcurrentDictionary<Guid, HashSet<string>>());
+                var roomUsers = _rooms.GetOrAdd(
+                    roomId, static _ => new ConcurrentDictionary<Guid, Dictionary<string, bool>>());
                 var wentOnline = false;
 
                 if (!roomUsers.TryGetValue(userId, out var userConnections))
                 {
-                    userConnections = new HashSet<string>(StringComparer.Ordinal);
+                    userConnections = new Dictionary<string, bool>(StringComparer.Ordinal);
                     roomUsers[userId] = userConnections;
                     IncrementUserRoomCount(userId);
                     wentOnline = true;
                 }
 
-                userConnections.Add(connectionId);
+                var connectionAdded = !userConnections.ContainsKey(connectionId);
+                userConnections[connectionId] = isStaff;
 
                 var connectionEntries = _connections.GetOrAdd(connectionId, static _ => new HashSet<(Guid, Guid)>());
                 connectionEntries.Add((roomId, userId));
 
-                return wentOnline;
+                return new TextRoomPresenceAddition(wentOnline, connectionAdded);
             }
         }
 
@@ -89,7 +91,7 @@ namespace Cocorra.BLL.Services.TextRooms
         {
             lock (_sync)
             {
-                if (!_rooms.TryGetValue(roomId, out var roomUsers) || !roomUsers.TryRemove(userId, out var connectionIds))
+                if (!_rooms.TryGetValue(roomId, out var roomUsers) || !roomUsers.TryRemove(userId, out var userConnections))
                     return Array.Empty<string>();
 
                 if (roomUsers.IsEmpty)
@@ -97,17 +99,32 @@ namespace Cocorra.BLL.Services.TextRooms
 
                 DecrementUserRoomCount(userId);
 
-                foreach (var connectionId in connectionIds)
+                foreach (var connectionId in userConnections.Keys)
+                    RemoveConnectionIndexEntry(roomId, userId, connectionId);
+
+                return userConnections.Keys.ToList();
+            }
+        }
+
+        public IReadOnlyList<string> RemoveRoom(Guid roomId)
+        {
+            lock (_sync)
+            {
+                if (!_rooms.TryRemove(roomId, out var roomUsers) || roomUsers.IsEmpty)
+                    return Array.Empty<string>();
+
+                var removedConnectionIds = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var (userId, userConnections) in roomUsers)
                 {
-                    if (_connections.TryGetValue(connectionId, out var entries))
+                    DecrementUserRoomCount(userId);
+                    foreach (var connectionId in userConnections.Keys)
                     {
-                        entries.Remove((roomId, userId));
-                        if (entries.Count == 0)
-                            _connections.TryRemove(connectionId, out _);
+                        removedConnectionIds.Add(connectionId);
+                        RemoveConnectionIndexEntry(roomId, userId, connectionId);
                     }
                 }
 
-                return connectionIds.ToList();
+                return removedConnectionIds.ToList();
             }
         }
 
@@ -116,6 +133,82 @@ namespace Cocorra.BLL.Services.TextRooms
 
         public bool IsOnline(Guid roomId, Guid userId) =>
             _rooms.TryGetValue(roomId, out var roomUsers) && roomUsers.ContainsKey(userId);
+
+        public IReadOnlyList<TextRoomOnlineMember> GetRoomMembers(Guid roomId)
+        {
+            lock (_sync)
+            {
+                if (!_rooms.TryGetValue(roomId, out var roomUsers) || roomUsers.IsEmpty)
+                    return Array.Empty<TextRoomOnlineMember>();
+
+                var members = new List<TextRoomOnlineMember>(roomUsers.Count);
+                foreach (var (userId, userConnections) in roomUsers)
+                {
+                    var connections = new List<TextRoomConnection>(userConnections.Count);
+                    foreach (var (connectionId, isStaff) in userConnections)
+                        connections.Add(new TextRoomConnection(connectionId, isStaff));
+
+                    members.Add(new TextRoomOnlineMember(userId, connections));
+                }
+
+                return members;
+            }
+        }
+
+        public IReadOnlyList<string> GetNonStaffConnectionsForUsers(
+            Guid roomId, IReadOnlyCollection<Guid> userIds, Guid excludedUserId)
+        {
+            if (userIds.Count == 0)
+                return Array.Empty<string>();
+
+            lock (_sync)
+            {
+                if (!_rooms.TryGetValue(roomId, out var roomUsers) || roomUsers.IsEmpty)
+                    return Array.Empty<string>();
+
+                HashSet<string>? connections = null;
+                foreach (var userId in userIds)
+                {
+                    if (userId == excludedUserId || !roomUsers.TryGetValue(userId, out var userConnections))
+                        continue;
+
+                    foreach (var (connectionId, isStaff) in userConnections)
+                    {
+                        if (!isStaff)
+                        {
+                            connections ??= new HashSet<string>(StringComparer.Ordinal);
+                            connections.Add(connectionId);
+                        }
+                    }
+                }
+
+                return connections is null ? Array.Empty<string>() : connections.ToList();
+            }
+        }
+
+        public IReadOnlyList<string> GetNonStaffConnectionsExceptUser(Guid roomId, Guid excludedUserId)
+        {
+            lock (_sync)
+            {
+                if (!_rooms.TryGetValue(roomId, out var roomUsers) || roomUsers.IsEmpty)
+                    return Array.Empty<string>();
+
+                var connections = new List<string>();
+                foreach (var (userId, userConnections) in roomUsers)
+                {
+                    if (userId == excludedUserId)
+                        continue;
+
+                    foreach (var (connectionId, isStaff) in userConnections)
+                    {
+                        if (!isStaff)
+                            connections.Add(connectionId);
+                    }
+                }
+
+                return connections;
+            }
+        }
 
         public int GetGlobalOnlineUserCount() => _userRoomCounts.Count;
 
@@ -137,6 +230,16 @@ namespace Cocorra.BLL.Services.TextRooms
 
             DecrementUserRoomCount(userId);
             return true;
+        }
+
+        private void RemoveConnectionIndexEntry(Guid roomId, Guid userId, string connectionId)
+        {
+            if (!_connections.TryGetValue(connectionId, out var entries))
+                return;
+
+            entries.Remove((roomId, userId));
+            if (entries.Count == 0)
+                _connections.TryRemove(connectionId, out _);
         }
 
         private void IncrementUserRoomCount(Guid userId)

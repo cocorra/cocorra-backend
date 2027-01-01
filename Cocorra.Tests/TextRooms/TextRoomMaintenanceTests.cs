@@ -1,15 +1,25 @@
 using System;
 using System.Collections.Generic;
+using System.Data.Common;
 using System.Linq;
 using System.Net;
+using System.Security.Claims;
+using System.Threading;
 using System.Threading.Tasks;
+using Cocorra.API.Hubs;
 using Cocorra.BLL.Base;
+using Cocorra.BLL.Services.ChatService;
 using Cocorra.BLL.Services.TextRooms;
 using Cocorra.DAL.DTOS.TextRoomDto;
 using Cocorra.DAL.Enums;
 using Cocorra.DAL.Models;
 using Cocorra.Tests.Helpers;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Moq;
 using Xunit;
 
 namespace Cocorra.Tests.TextRooms
@@ -575,6 +585,596 @@ namespace Cocorra.Tests.TextRooms
 
             Assert.DoesNotContain(ids.Item1, remainingIds);
             Assert.Contains(ids.Item2, remainingIds);
+        }
+
+        [Fact]
+        public async Task CloseRoomByStaff_ClearsPresenceAcrossFamily_SendsClosedBeforeClearing_AndHandlesLaterLeaveAndDisconnect()
+        {
+            var observedDuringClose = new List<(Guid RoomId, string Reason, int OnlineCount)>();
+            var broadcaster = new ObservingBroadcaster(
+                onRoomClosed: (roomId, reason, tracker) =>
+                    observedDuringClose.Add((roomId, reason, tracker.GetOnlineCount(roomId))));
+
+            using var host = new TextRoomTestHost(services =>
+                services.Replace(ServiceDescriptor.Singleton<ITextRoomBroadcaster>(broadcaster)));
+            var tracker = host.Services.GetRequiredService<ITextRoomPresenceTracker>();
+            broadcaster.Tracker = tracker;
+
+            var admin = await host.CreateUserAsync(AppRoles.Admin);
+            var u1 = await host.CreateUserAsync(AppRoles.User);
+            var u2 = await host.CreateUserAsync(AppRoles.User);
+            var u3 = await host.CreateUserAsync(AppRoles.User);
+            var staff = await host.CreateUserAsync(AppRoles.Moderator);
+            var adminActor = TextRoomTestHost.AdminActor(admin);
+
+            var primary = await TextRoomTestFixtures.CreateRoomAsync(
+                host,
+                adminActor,
+                TextRoomTestFixtures.ValidRoomDto(configureSettings: s =>
+                {
+                    s.MaxParticipants = 2;
+                    s.AutoOverflowEnabled = true;
+                    s.MaxOverflowInstances = 2;
+                }));
+            var unrelated = await TextRoomTestFixtures.CreateRoomAsync(
+                host, adminActor, TextRoomTestFixtures.ValidRoomDto("Unrelated Room"));
+
+            await TextRoomTestFixtures.JoinAndGoOnlineAsync(host, primary.RoomId, u1.Id, "c-u1");
+            await TextRoomTestFixtures.JoinAndGoOnlineAsync(host, primary.RoomId, u2.Id, "c-u2-shared");
+            await TextRoomTestFixtures.JoinAndGoOnlineAsync(host, unrelated.RoomId, u2.Id, "c-u2-shared");
+            var overflowId = await TextRoomTestFixtures.JoinAndGoOnlineAsync(host, primary.RoomId, u3.Id, "c-u3");
+            await TextRoomTestFixtures.JoinAndGoOnlineAsync(host, overflowId, staff.Id, "c-staff", isStaff: true);
+            Assert.NotEqual(primary.RoomId, overflowId);
+            Assert.Equal(4, tracker.GetGlobalOnlineUserCount());
+
+            var presenceBeforeClose = broadcaster.PresenceRoomIds.Count;
+            var close = await host.With<ITextRoomAdminService, Response<string>>(svc =>
+                svc.CloseRoomAsync(primary.RoomId, "Closing family", adminActor));
+            Assert.True(close.Succeeded);
+
+            Assert.Equal(2, observedDuringClose.Count);
+            Assert.Contains((primary.RoomId, "Closing family", 2), observedDuringClose);
+            Assert.Contains((overflowId, "Closing family", 2), observedDuringClose);
+
+            Assert.Equal(0, tracker.GetOnlineCount(primary.RoomId));
+            Assert.Empty(tracker.GetRoomMembers(primary.RoomId));
+            Assert.Equal(0, tracker.GetOnlineCount(overflowId));
+            Assert.Empty(tracker.GetRoomMembers(overflowId));
+            Assert.Equal(1, tracker.GetOnlineCount(unrelated.RoomId));
+            Assert.True(tracker.IsOnline(unrelated.RoomId, u2.Id));
+            Assert.Equal(1, tracker.GetGlobalOnlineUserCount());
+
+            await host.With<ITextRoomService, bool>(async svc =>
+            {
+                await svc.LeaveAsync(primary.RoomId, u1.Id, "c-u1");
+                await svc.DisconnectAsync("c-u1");
+                await svc.DisconnectAsync("c-staff");
+                await svc.DisconnectAsync("c-u2-shared");
+                return true;
+            });
+
+            var presenceAfterClose = broadcaster.PresenceRoomIds.Skip(presenceBeforeClose).ToList();
+            Assert.Equal(new[] { unrelated.RoomId }, presenceAfterClose);
+            Assert.Equal(0, tracker.GetOnlineCount(primary.RoomId));
+            Assert.Equal(0, tracker.GetOnlineCount(overflowId));
+            Assert.Equal(0, tracker.GetOnlineCount(unrelated.RoomId));
+            Assert.Equal(0, tracker.GetGlobalOnlineUserCount());
+        }
+
+        [Fact]
+        public async Task CloseRoomByStaff_FailedSave_KeepsPresenceAndSendsNoRoomClosed()
+        {
+            var interceptor = new FailingCommandInterceptor(sql =>
+                sql.TrimStart().StartsWith("UPDATE", StringComparison.OrdinalIgnoreCase)
+                && sql.Contains("TextRooms", StringComparison.OrdinalIgnoreCase));
+            using var host = new TextRoomTestHost(configureDb: o => o.AddInterceptors(interceptor));
+            var tracker = host.Services.GetRequiredService<ITextRoomPresenceTracker>();
+
+            var admin = await host.CreateUserAsync(AppRoles.Admin);
+            var u1 = await host.CreateUserAsync(AppRoles.User);
+            var u2 = await host.CreateUserAsync(AppRoles.User);
+            var u3 = await host.CreateUserAsync(AppRoles.User);
+            var adminActor = TextRoomTestHost.AdminActor(admin);
+
+            var primary = await TextRoomTestFixtures.CreateRoomAsync(
+                host,
+                adminActor,
+                TextRoomTestFixtures.ValidRoomDto(configureSettings: s =>
+                {
+                    s.MaxParticipants = 2;
+                    s.AutoOverflowEnabled = true;
+                    s.MaxOverflowInstances = 2;
+                }));
+
+            await TextRoomTestFixtures.JoinAndGoOnlineAsync(host, primary.RoomId, u1.Id, "c1");
+            await TextRoomTestFixtures.JoinAndGoOnlineAsync(host, primary.RoomId, u2.Id, "c2");
+            var overflowId = await TextRoomTestFixtures.JoinAndGoOnlineAsync(host, primary.RoomId, u3.Id, "c3");
+
+            interceptor.Armed = true;
+            var error = await Assert.ThrowsAsync<DbUpdateException>(() =>
+                host.With<ITextRoomAdminService, Response<string>>(svc =>
+                    svc.CloseRoomAsync(primary.RoomId, "Will fail", adminActor)));
+            Assert.IsType<InvalidOperationException>(error.InnerException);
+            interceptor.Armed = false;
+
+            Assert.Equal(2, tracker.GetOnlineCount(primary.RoomId));
+            Assert.Equal(1, tracker.GetOnlineCount(overflowId));
+            Assert.Equal(3, tracker.GetGlobalOnlineUserCount());
+            Assert.Empty(host.Broadcaster.CallsTo(nameof(ITextRoomBroadcaster.RoomClosedAsync)));
+            var statuses = await host.WithDb(db =>
+                db.TextRooms.AsNoTracking()
+                    .Where(r => r.Id == primary.RoomId || r.Id == overflowId)
+                    .Select(r => r.Status)
+                    .ToListAsync());
+            Assert.All(statuses, s => Assert.Equal(TextRoomStatus.Active, s));
+        }
+
+        [Fact]
+        public async Task CloseRoomByStaff_RefusedRole_LeavesRoomAndPresenceUntouched()
+        {
+            var admin = await _host.CreateUserAsync(AppRoles.Admin);
+            var moderator = await _host.CreateUserAsync(AppRoles.Moderator);
+            var member = await _host.CreateUserAsync(AppRoles.User);
+            var tracker = _host.Services.GetRequiredService<ITextRoomPresenceTracker>();
+
+            var room = await TextRoomTestFixtures.CreateRoomAsync(_host, TextRoomTestHost.AdminActor(admin));
+            await TextRoomTestFixtures.JoinAndGoOnlineAsync(_host, room.RoomId, member.Id, "c-member");
+
+            var response = await _host.With<ITextRoomAdminService, Response<string>>(svc =>
+                svc.CloseRoomAsync(room.RoomId, "Not allowed", TextRoomTestHost.ModeratorActor(moderator)));
+
+            Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+            Assert.Equal(1, tracker.GetOnlineCount(room.RoomId));
+            Assert.Equal(1, tracker.GetGlobalOnlineUserCount());
+            Assert.Empty(_host.Broadcaster.CallsTo(nameof(ITextRoomBroadcaster.RoomClosedAsync)));
+            var status = await _host.WithDb(db =>
+                db.TextRooms.AsNoTracking().Where(r => r.Id == room.RoomId).Select(r => r.Status).SingleAsync());
+            Assert.Equal(TextRoomStatus.Active, status);
+        }
+
+        [Fact]
+        public async Task SpawnDueSchedules_ClosePreviousOnSpawn_SendsClosedBeforeClearingPresence_AndFailedSaveKeepsPresence()
+        {
+            var observedDuringClose = new List<(Guid RoomId, string Reason, int OnlineCount)>();
+            var broadcaster = new ObservingBroadcaster(
+                onRoomClosed: (roomId, reason, tracker) =>
+                    observedDuringClose.Add((roomId, reason, tracker.GetOnlineCount(roomId))));
+            var interceptor = new FailingCommandInterceptor(sql =>
+                sql.TrimStart().StartsWith("UPDATE", StringComparison.OrdinalIgnoreCase)
+                && sql.Contains("TextRooms", StringComparison.OrdinalIgnoreCase));
+
+            using var host = new TextRoomTestHost(
+                configure: services => services.Replace(ServiceDescriptor.Singleton<ITextRoomBroadcaster>(broadcaster)),
+                configureDb: o => o.AddInterceptors(interceptor));
+            var tracker = host.Services.GetRequiredService<ITextRoomPresenceTracker>();
+            broadcaster.Tracker = tracker;
+
+            var admin = await host.CreateUserAsync(AppRoles.Admin);
+            var u1 = await host.CreateUserAsync(AppRoles.User);
+            var u2 = await host.CreateUserAsync(AppRoles.User);
+            var staff = await host.CreateUserAsync(AppRoles.Moderator);
+            var adminActor = TextRoomTestHost.AdminActor(admin);
+
+            var unrelated = await TextRoomTestFixtures.CreateRoomAsync(
+                host, adminActor, TextRoomTestFixtures.ValidRoomDto("Unrelated"));
+            var schedule = await TextRoomTestFixtures.CreateScheduleAsync(
+                host,
+                adminActor,
+                TextRoomTestFixtures.ValidScheduleDto(
+                    configureSettings: s =>
+                    {
+                        s.IsAlwaysOn = false;
+                        s.DurationMinutes = 180;
+                    },
+                    configure: sc =>
+                    {
+                        sc.SpawnEveryMinutes = 60;
+                        sc.ClosePreviousOnSpawn = true;
+                        sc.FirstSpawnAt = host.Clock.UtcNow;
+                    }));
+
+            Assert.Equal(1, await host.With<ITextRoomMaintenance, int>(m => m.SpawnDueSchedulesAsync()));
+            var room1 = await host.WithDb(db =>
+                db.TextRooms.AsNoTracking().SingleAsync(r => r.ScheduleId == schedule.Id));
+
+            await TextRoomTestFixtures.JoinAndGoOnlineAsync(host, room1.Id, u1.Id, "r1-u1");
+            await TextRoomTestFixtures.JoinAndGoOnlineAsync(host, room1.Id, u2.Id, "r1-u2");
+            await TextRoomTestFixtures.JoinAndGoOnlineAsync(host, unrelated.RoomId, u2.Id, "unrel-u2");
+            await TextRoomTestFixtures.JoinAndGoOnlineAsync(host, room1.Id, staff.Id, "r1-staff", isStaff: true);
+
+            host.Clock.Advance(TimeSpan.FromMinutes(60));
+            Assert.Equal(1, await host.With<ITextRoomMaintenance, int>(m => m.SpawnDueSchedulesAsync()));
+
+            var closedCall = Assert.Single(observedDuringClose);
+            Assert.Equal((room1.Id, "Replaced by scheduled room", 3), closedCall);
+            Assert.Equal(0, tracker.GetOnlineCount(room1.Id));
+            Assert.Empty(tracker.GetRoomMembers(room1.Id));
+            Assert.Equal(1, tracker.GetOnlineCount(unrelated.RoomId));
+            Assert.Equal(1, tracker.GetGlobalOnlineUserCount());
+
+            var presenceBeforeDisconnect = broadcaster.PresenceRoomIds.Count;
+            await host.With<ITextRoomService, bool>(async svc =>
+            {
+                await svc.DisconnectAsync("r1-u1");
+                return true;
+            });
+            Assert.Equal(presenceBeforeDisconnect, broadcaster.PresenceRoomIds.Count);
+
+            var room2 = await host.WithDb(db =>
+                db.TextRooms.AsNoTracking().SingleAsync(r => r.ScheduleId == schedule.Id && r.Status == TextRoomStatus.Active));
+            await TextRoomTestFixtures.JoinAndGoOnlineAsync(host, room2.Id, u1.Id, "r2-u1");
+
+            observedDuringClose.Clear();
+            host.Clock.Advance(TimeSpan.FromMinutes(60));
+            interceptor.Armed = true;
+            var error = await Assert.ThrowsAsync<DbUpdateException>(() =>
+                host.With<ITextRoomMaintenance, int>(m => m.SpawnDueSchedulesAsync()));
+            Assert.IsType<InvalidOperationException>(error.InnerException);
+            interceptor.Armed = false;
+
+            Assert.Empty(observedDuringClose);
+            Assert.Equal(1, tracker.GetOnlineCount(room2.Id));
+            Assert.Equal(2, tracker.GetGlobalOnlineUserCount());
+            var room2Status = await host.WithDb(db =>
+                db.TextRooms.AsNoTracking().Where(r => r.Id == room2.Id).Select(r => r.Status).SingleAsync());
+            Assert.Equal(TextRoomStatus.Active, room2Status);
+        }
+
+        [Fact]
+        public async Task ProcessRoomLifecycle_ExpiredRoom_SendsClosedBeforeClearingPresenceAndClearsTracker()
+        {
+            var observedDuringClose = new List<(Guid RoomId, string Reason, int OnlineCount)>();
+            var broadcaster = new ObservingBroadcaster(
+                onRoomClosed: (roomId, reason, tracker) =>
+                    observedDuringClose.Add((roomId, reason, tracker.GetOnlineCount(roomId))));
+
+            using var host = new TextRoomTestHost(services =>
+                services.Replace(ServiceDescriptor.Singleton<ITextRoomBroadcaster>(broadcaster)));
+            var tracker = host.Services.GetRequiredService<ITextRoomPresenceTracker>();
+            broadcaster.Tracker = tracker;
+
+            var admin = await host.CreateUserAsync(AppRoles.Admin);
+            var member = await host.CreateUserAsync(AppRoles.User);
+            var room = await TextRoomTestFixtures.CreateRoomAsync(
+                host,
+                TextRoomTestHost.AdminActor(admin),
+                TextRoomTestFixtures.ValidRoomDto(configureSettings: s =>
+                {
+                    s.IsAlwaysOn = false;
+                    s.DurationMinutes = 30;
+                }));
+            await TextRoomTestFixtures.JoinAndGoOnlineAsync(host, room.RoomId, member.Id, "exp-c1");
+
+            host.Clock.Advance(TimeSpan.FromMinutes(30));
+            Assert.Equal(1, await host.With<ITextRoomMaintenance, int>(m => m.ProcessRoomLifecycleAsync()));
+
+            var closedCall = Assert.Single(observedDuringClose);
+            Assert.Equal((room.RoomId, "Expired", 1), closedCall);
+            Assert.Equal(0, tracker.GetOnlineCount(room.RoomId));
+            Assert.Empty(tracker.GetRoomMembers(room.RoomId));
+            Assert.Equal(0, tracker.GetGlobalOnlineUserCount());
+        }
+
+        [Fact]
+        public async Task HubJoinTextRoom_CloseCompletesBetweenJoinAsyncAndAddToGroup_ReturnsClosedWithEmptyGroupAndPresence()
+        {
+            var admin = await _host.CreateUserAsync(AppRoles.Admin);
+            var joiner = await _host.CreateUserAsync(AppRoles.User);
+            var adminActor = TextRoomTestHost.AdminActor(admin);
+            var tracker = _host.Services.GetRequiredService<ITextRoomPresenceTracker>();
+
+            var room = await TextRoomTestFixtures.CreateRoomAsync(_host, adminActor);
+            var groupMembers = new HashSet<(string ConnectionId, string Group)>();
+            var groups = new Mock<IGroupManager>();
+            groups
+                .Setup(g => g.AddToGroupAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .Returns(async (string connId, string group, CancellationToken _) =>
+                {
+                    var close = await _host.With<ITextRoomAdminService, Response<string>>(svc =>
+                        svc.CloseRoomAsync(room.RoomId, "Closed mid-join", adminActor));
+                    Assert.True(close.Succeeded);
+                    groupMembers.Add((connId, group));
+                });
+            groups
+                .Setup(g => g.RemoveFromGroupAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .Returns((string connId, string group, CancellationToken _) =>
+                {
+                    groupMembers.Remove((connId, group));
+                    return Task.CompletedTask;
+                });
+
+            var presenceBefore = _host.Broadcaster.CallsTo(nameof(ITextRoomBroadcaster.PresenceChangedAsync)).Count;
+            await using var scope = _host.CreateScope();
+            var hub = CreateTextRoomHub(
+                scope.ServiceProvider.GetRequiredService<ITextRoomService>(),
+                scope.ServiceProvider.GetRequiredService<ITextRoomModerationService>(),
+                joiner.Id,
+                "join-conn",
+                groups.Object);
+
+            var result = await hub.JoinTextRoom(room.RoomId);
+
+            Assert.Equal(TextRoomJoinStatus.Closed, result.Status);
+            Assert.Empty(groupMembers);
+            Assert.Equal(0, tracker.GetOnlineCount(room.RoomId));
+            Assert.Empty(tracker.GetRoomMembers(room.RoomId));
+            Assert.Equal(0, tracker.GetGlobalOnlineUserCount());
+            // Only the initial join-went-online call before CloseRoomAsync ran; cleanup LeaveAsync emitted nothing.
+            Assert.Equal(
+                presenceBefore + 1,
+                _host.Broadcaster.CallsTo(nameof(ITextRoomBroadcaster.PresenceChangedAsync)).Count);
+        }
+
+        [Fact]
+        public async Task HubJoinTextRoom_CloseAlreadyCommittedBeforeJoinRuns_ReturnsClosedWithoutPresenceOrGroupJoin()
+        {
+            var closeEnteredBroadcast = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseClose = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var broadcaster = new ObservingBroadcaster(
+                onRoomClosed: async (_, _, _) =>
+                {
+                    closeEnteredBroadcast.TrySetResult();
+                    await releaseClose.Task;
+                });
+
+            using var host = new TextRoomTestHost(services =>
+                services.Replace(ServiceDescriptor.Singleton<ITextRoomBroadcaster>(broadcaster)));
+            var tracker = host.Services.GetRequiredService<ITextRoomPresenceTracker>();
+            broadcaster.Tracker = tracker;
+
+            var admin = await host.CreateUserAsync(AppRoles.Admin);
+            var existing = await host.CreateUserAsync(AppRoles.User);
+            var joiner = await host.CreateUserAsync(AppRoles.User);
+            var adminActor = TextRoomTestHost.AdminActor(admin);
+
+            var room = await TextRoomTestFixtures.CreateRoomAsync(host, adminActor);
+            await TextRoomTestFixtures.JoinAndGoOnlineAsync(host, room.RoomId, existing.Id, "existing-c");
+
+            var closeTask = Task.Run(() => host.With<ITextRoomAdminService, Response<string>>(svc =>
+                svc.CloseRoomAsync(room.RoomId, "Closing first", adminActor)));
+            await closeEnteredBroadcast.Task;
+
+            var groups = new Mock<IGroupManager>();
+            await using var scope = host.CreateScope();
+            var hub = CreateTextRoomHub(
+                scope.ServiceProvider.GetRequiredService<ITextRoomService>(),
+                scope.ServiceProvider.GetRequiredService<ITextRoomModerationService>(),
+                joiner.Id,
+                "late-joiner",
+                groups.Object);
+
+            var joinResult = await hub.JoinTextRoom(room.RoomId);
+
+            Assert.Equal(TextRoomJoinStatus.Closed, joinResult.Status);
+            groups.Verify(
+                g => g.AddToGroupAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
+                Times.Never);
+            Assert.False(tracker.IsOnline(room.RoomId, joiner.Id));
+            Assert.Equal(1, tracker.GetOnlineCount(room.RoomId));
+
+            releaseClose.TrySetResult();
+            Assert.True((await closeTask).Succeeded);
+            Assert.Equal(0, tracker.GetOnlineCount(room.RoomId));
+            Assert.Empty(tracker.GetRoomMembers(room.RoomId));
+            Assert.Equal(0, tracker.GetGlobalOnlineUserCount());
+        }
+
+        [Fact]
+        public async Task HubJoinTextRoom_JoinHoldsFamilyLockWhileCloseStarts_CloseWaitsAndClearsJoinedUser()
+        {
+            var observedDuringClose = new List<int>();
+            var gateInterceptor = new JoinBeforeCloseGateInterceptor();
+            var broadcaster = new ObservingBroadcaster(
+                onRoomClosed: (roomId, _, tracker) => observedDuringClose.Add(tracker.GetOnlineCount(roomId)));
+
+            using var host = new TextRoomTestHost(
+                configure: services => services.Replace(ServiceDescriptor.Singleton<ITextRoomBroadcaster>(broadcaster)),
+                configureDb: o => o.AddInterceptors(gateInterceptor));
+            var tracker = host.Services.GetRequiredService<ITextRoomPresenceTracker>();
+            broadcaster.Tracker = tracker;
+
+            var admin = await host.CreateUserAsync(AppRoles.Admin);
+            var joiner = await host.CreateUserAsync(AppRoles.User);
+            var adminActor = TextRoomTestHost.AdminActor(admin);
+            var room = await TextRoomTestFixtures.CreateRoomAsync(host, adminActor);
+
+            var groups = new Mock<IGroupManager>();
+            gateInterceptor.ArmJoinPause();
+
+            var joinTask = Task.Run(async () =>
+            {
+                await using var scope = host.CreateScope();
+                var hub = CreateTextRoomHub(
+                    scope.ServiceProvider.GetRequiredService<ITextRoomService>(),
+                    scope.ServiceProvider.GetRequiredService<ITextRoomModerationService>(),
+                    joiner.Id,
+                    "first-joiner",
+                    groups.Object);
+                return await hub.JoinTextRoom(room.RoomId);
+            });
+
+            await gateInterceptor.JoinPaused.Task;
+            gateInterceptor.ArmCloseLookupSignal();
+
+            var closeTask = Task.Run(() => host.With<ITextRoomAdminService, Response<string>>(svc =>
+                svc.CloseRoomAsync(room.RoomId, "Close after lock", adminActor)));
+
+            await gateInterceptor.CloseReachedLookup.Task;
+            gateInterceptor.ReleaseJoin();
+
+            var joinResult = await joinTask;
+            var closeResult = await closeTask;
+
+            Assert.True(closeResult.Succeeded);
+            Assert.True(joinResult.Status is TextRoomJoinStatus.Joined or TextRoomJoinStatus.Closed);
+            Assert.Equal(new[] { 1 }, observedDuringClose);
+            Assert.Equal(0, tracker.GetOnlineCount(room.RoomId));
+            Assert.Empty(tracker.GetRoomMembers(room.RoomId));
+            Assert.Equal(0, tracker.GetGlobalOnlineUserCount());
+            var status = await host.WithDb(db =>
+                db.TextRooms.AsNoTracking().Where(r => r.Id == room.RoomId).Select(r => r.Status).SingleAsync());
+            Assert.Equal(TextRoomStatus.Closed, status);
+        }
+
+        private static TextRoomHub CreateTextRoomHub(
+            ITextRoomService textRoomService,
+            ITextRoomModerationService moderationService,
+            Guid userId,
+            string connectionId,
+            IGroupManager groups)
+        {
+            var claims = new List<Claim>
+            {
+                new(ClaimTypes.NameIdentifier, userId.ToString()),
+                new(ClaimTypes.Role, AppRoles.User)
+            };
+            var context = new Mock<HubCallerContext>();
+            context.SetupGet(c => c.ConnectionId).Returns(connectionId);
+            context.SetupGet(c => c.UserIdentifier).Returns(userId.ToString());
+            context.SetupGet(c => c.User).Returns(new ClaimsPrincipal(new ClaimsIdentity(claims, "Test")));
+
+            return new TextRoomHub(textRoomService, moderationService, Mock.Of<IDirectMessageNotifier>())
+            {
+                Context = context.Object,
+                Groups = groups
+            };
+        }
+
+        private sealed class ObservingBroadcaster : ITextRoomBroadcaster
+        {
+            private readonly Func<Guid, string, ITextRoomPresenceTracker, Task> _onRoomClosed;
+            private readonly List<Guid> _presenceRoomIds = new();
+            private readonly Lock _sync = new();
+
+            public ObservingBroadcaster(Action<Guid, string, ITextRoomPresenceTracker> onRoomClosed)
+                : this((roomId, reason, tracker) =>
+                {
+                    onRoomClosed(roomId, reason, tracker);
+                    return Task.CompletedTask;
+                })
+            {
+            }
+
+            public ObservingBroadcaster(Func<Guid, string, ITextRoomPresenceTracker, Task> onRoomClosed) =>
+                _onRoomClosed = onRoomClosed;
+
+            public ITextRoomPresenceTracker Tracker { get; set; } = null!;
+
+            public IReadOnlyList<Guid> PresenceRoomIds
+            {
+                get
+                {
+                    lock (_sync)
+                        return _presenceRoomIds.ToList();
+                }
+            }
+
+            public Task MessageReceivedAsync(TextRoomMessageDto message, IReadOnlyList<string>? excludedConnectionIds = null) =>
+                Task.CompletedTask;
+
+            public Task MessageDeletedAsync(Guid roomId, long messageId) => Task.CompletedTask;
+
+            public Task ConfigUpdatedAsync(TextRoomClientConfigDto config) => Task.CompletedTask;
+
+            public Task PresenceChangedAsync(Guid roomId, int onlineCount, int totalParticipants, bool visibleToUsers)
+            {
+                lock (_sync)
+                    _presenceRoomIds.Add(roomId);
+                return Task.CompletedTask;
+            }
+
+            public Task RoomClosedAsync(Guid roomId, string reason) => _onRoomClosed(roomId, reason, Tracker);
+
+            public Task HistoryClearedAsync(Guid roomId) => Task.CompletedTask;
+
+            public Task UserMutedAsync(Guid roomId, Guid userId, DateTime mutedUntil, string reason) => Task.CompletedTask;
+
+            public Task UserKickedAsync(Guid roomId, Guid userId, string reason, IReadOnlyList<string> connectionIds) =>
+                Task.CompletedTask;
+
+            public Task RoomListChangedAsync() => Task.CompletedTask;
+        }
+
+        private sealed class FailingCommandInterceptor : DbCommandInterceptor
+        {
+            private readonly Func<string, bool> _shouldFail;
+
+            public FailingCommandInterceptor(Func<string, bool> shouldFail) => _shouldFail = shouldFail;
+
+            public bool Armed { get; set; }
+
+            public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+                DbCommand command,
+                CommandEventData eventData,
+                InterceptionResult<DbDataReader> result,
+                CancellationToken cancellationToken = default)
+            {
+                if (Armed && _shouldFail(command.CommandText))
+                    throw new InvalidOperationException("Simulated database failure.");
+
+                return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+            }
+
+            public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+                DbCommand command,
+                CommandEventData eventData,
+                InterceptionResult<int> result,
+                CancellationToken cancellationToken = default)
+            {
+                if (Armed && _shouldFail(command.CommandText))
+                    throw new InvalidOperationException("Simulated database failure.");
+
+                return base.NonQueryExecutingAsync(command, eventData, result, cancellationToken);
+            }
+        }
+
+        private sealed class JoinBeforeCloseGateInterceptor : DbCommandInterceptor
+        {
+            private int _armJoinPause;
+            private int _armCloseLookup;
+            private readonly TaskCompletionSource _joinPaused = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            private readonly TaskCompletionSource _releaseJoin = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            private readonly TaskCompletionSource _closeReachedLookup = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            public TaskCompletionSource JoinPaused => _joinPaused;
+            public TaskCompletionSource CloseReachedLookup => _closeReachedLookup;
+
+            public void ArmJoinPause() => Volatile.Write(ref _armJoinPause, 1);
+
+            public void ArmCloseLookupSignal() => Volatile.Write(ref _armCloseLookup, 1);
+
+            public void ReleaseJoin() => _releaseJoin.TrySetResult();
+
+            public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+                DbCommand command,
+                CommandEventData eventData,
+                InterceptionResult<DbDataReader> result,
+                CancellationToken cancellationToken = default)
+            {
+                if (command.CommandText.Contains("TextRoomParticipants", StringComparison.OrdinalIgnoreCase)
+                    && Interlocked.Exchange(ref _armJoinPause, 0) == 1)
+                {
+                    _joinPaused.TrySetResult();
+                    await _releaseJoin.Task.WaitAsync(cancellationToken);
+                }
+
+                return await base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+            }
+
+            public override ValueTask<DbDataReader> ReaderExecutedAsync(
+                DbCommand command,
+                CommandExecutedEventData eventData,
+                DbDataReader result,
+                CancellationToken cancellationToken = default)
+            {
+                if (command.CommandText.Contains("TextRooms", StringComparison.OrdinalIgnoreCase)
+                    && Interlocked.Exchange(ref _armCloseLookup, 0) == 1)
+                {
+                    _closeReachedLookup.TrySetResult();
+                }
+
+                return base.ReaderExecutedAsync(command, eventData, result, cancellationToken);
+            }
         }
     }
 }

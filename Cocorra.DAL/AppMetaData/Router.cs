@@ -88,6 +88,7 @@ namespace Cocorra.DAL.AppMetaData
             public const string RegenerateShareLink = Prefix + "/{roomId:guid}/RegenerateShareLink"; // POST
             public const string ByInvite = Prefix + "/ByInvite/{inviteToken}";             // GET
             public const string CreationSuggestions = Prefix + "/CreationSuggestions";      // GET
+            public const string RecentTopics = Prefix + "/RecentTopics";                    // GET
             public const string RequestJoin = Prefix + "/{roomId:guid}/RequestJoin";        // POST
             public const string JoinRequests = Prefix + "/{roomId:guid}/JoinRequests";      // GET
             public const string RespondToJoinRequest = Prefix + "/{roomId:guid}/JoinRequests/{userId:guid}/Respond"; // POST
@@ -223,6 +224,12 @@ namespace Cocorra.DAL.AppMetaData
             public const string List = Prefix;                                         // GET
             public const string Create = Prefix;                                       // POST
             public const string ById = Prefix + "/{id:int}";                           // PUT, DELETE
+        }
+
+        public static class OccasionRouting
+        {
+            public const string Prefix = Rule + "Occasions";
+            public const string Dates = Prefix + "/Dates";                            // GET (anonymous)
         }
 
         public static class RecycleBinRouting

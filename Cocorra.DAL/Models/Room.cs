@@ -86,6 +86,10 @@ public class Room : BaseEntity
     /// this is older than the configured grace window, at which point HostReconnectGraceService
     /// ends it. Cleared when the host rejoins.
     ///
+    /// Also set when the room goes Live, because its host has not entered it yet. That value
+    /// can lie in the future: the first entry gets a longer window than a reconnect
+    /// (RoomLifecycleSettings.HostFirstEntryGraceSeconds).
+    ///
     /// Persisted rather than held in memory because RoomHub's connection map is static and
     /// per-process — it does not survive a restart and is wrong across multiple instances,
     /// so an in-memory timer would silently strand rooms on deploy.

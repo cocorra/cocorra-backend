@@ -4,6 +4,7 @@ using Cocorra.BLL.Services.NotificationService;
 using Cocorra.BLL.Services.RealTimeNotifier;
 using Cocorra.BLL.Services.RoomService;
 using Cocorra.BLL.Services.Upload;
+using Cocorra.DAL.DTOS.RoomDto;
 using Cocorra.DAL.Enums;
 using Cocorra.DAL.Models;
 using Cocorra.DAL.Repository.RoomRepository;
@@ -30,7 +31,7 @@ public class HostReconnectGraceTests
     private readonly Mock<IEventTracker> _eventTracker = new();
     private readonly Mock<ILiveKitService> _liveKit = new();
 
-    private RoomService CreateService()
+    private RoomService CreateService(RoomLifecycleSettings? lifecycle = null)
     {
         var config = new Mock<IConfiguration>();
         config.Setup(c => c["AppSettings:BaseUrl"]).Returns("https://api.test.com");
@@ -54,7 +55,8 @@ public class HostReconnectGraceTests
                 ApiSecret = "s"
             }),
             _eventTracker.Object,
-            new Mock<ILogger<RoomService>>().Object);
+            new Mock<ILogger<RoomService>>().Object,
+            roomLifecycle: lifecycle is null ? null : Options.Create(lifecycle));
     }
 
     private static Room LiveRoom(Guid hostId, DateTime? hostDisconnectedAt = null) => new()
@@ -65,6 +67,48 @@ public class HostReconnectGraceTests
         StartDate = DateTime.UtcNow.AddMinutes(-30),
         HostDisconnectedAt = hostDisconnectedAt
     };
+
+    private static CreateRoomDto RoomDto(DateTime? scheduledStartDate = null) => new()
+    {
+        RoomTitle = "Host first entry grace",
+        Description = "Test room",
+        ScheduledStartDate = scheduledStartDate,
+        DurationHours = 2,
+        TotalCapacity = 50,
+        StageCapacity = 5,
+        DefaultSpeakerDurationMinutes = 5,
+        IsPrivate = false,
+        SelectionMode = RoomSelectionMode.Manual_CoachDecision,
+        Category = RoomCategory.Relationships
+    };
+
+    private Func<Room?> CaptureSavedRoom()
+    {
+        Room? saved = null;
+        _roomRepo
+            .Setup(r => r.AddAsync(It.IsAny<Room>()))
+            .Callback<Room>(room => saved = room)
+            .ReturnsAsync((Room room) => room);
+        return () => saved;
+    }
+
+    private void WireExpiredGraceQuery(Room room)
+    {
+        _roomRepo
+            .Setup(r => r.GetRoomsWithExpiredHostGraceAsync(It.IsAny<DateTime>()))
+            .ReturnsAsync((DateTime cutoff) =>
+                room.Status == RoomStatus.Live
+                && room.HostDisconnectedAt != null
+                && room.HostDisconnectedAt < cutoff
+                    ? new List<Room> { room }
+                    : new List<Room>());
+        _roomRepo
+            .Setup(r => r.IsHostGraceExpiredAsync(room.Id, It.IsAny<DateTime>()))
+            .ReturnsAsync((Guid _, DateTime cutoff) =>
+                room.Status == RoomStatus.Live
+                && room.HostDisconnectedAt != null
+                && room.HostDisconnectedAt < cutoff);
+    }
 
     // ── Starting the window ──────────────────────────────────────────────────────
 
@@ -164,6 +208,8 @@ public class HostReconnectGraceTests
 
         _roomRepo.Setup(r => r.GetRoomsWithExpiredHostGraceAsync(It.IsAny<DateTime>()))
             .ReturnsAsync(new List<Room> { room });
+        _roomRepo.Setup(r => r.IsHostGraceExpiredAsync(room.Id, It.IsAny<DateTime>()))
+            .ReturnsAsync(true);
         _roomRepo.Setup(r => r.GetByIdAsync(room.Id)).ReturnsAsync(room);
         _roomRepo.Setup(r => r.GetRoomParticipantsAsync(room.Id))
             .ReturnsAsync(new List<RoomParticipant>());
@@ -194,6 +240,8 @@ public class HostReconnectGraceTests
 
         _roomRepo.Setup(r => r.GetRoomsWithExpiredHostGraceAsync(It.IsAny<DateTime>()))
             .ReturnsAsync(new List<Room> { room });
+        _roomRepo.Setup(r => r.IsHostGraceExpiredAsync(room.Id, It.IsAny<DateTime>()))
+            .ReturnsAsync(true);
         _roomRepo.Setup(r => r.GetByIdAsync(room.Id)).ReturnsAsync(room);
         _roomRepo.Setup(r => r.GetRoomParticipantsAsync(room.Id))
             .ReturnsAsync(new List<RoomParticipant>());
@@ -267,6 +315,8 @@ public class HostReconnectGraceTests
 
         _roomRepo.Setup(r => r.GetRoomsWithExpiredHostGraceAsync(It.IsAny<DateTime>()))
             .ReturnsAsync(new List<Room> { room });
+        _roomRepo.Setup(r => r.IsHostGraceExpiredAsync(room.Id, It.IsAny<DateTime>()))
+            .ReturnsAsync(true);
         _roomRepo.Setup(r => r.GetByIdAsync(room.Id)).ReturnsAsync(room);
         _roomRepo.Setup(r => r.GetRoomParticipantsAsync(room.Id))
             .ReturnsAsync(new List<RoomParticipant>());
@@ -359,5 +409,129 @@ public class HostReconnectGraceTests
         // last attempt begins at 42. A window shorter than that would end the room while the
         // client is still legitimately trying to come back.
         Assert.True(new RoomLifecycleSettings().HostReconnectGraceSeconds > 42);
+    }
+
+    // ── A room that goes live before its host has entered it ─────────────────────
+
+    [Fact]
+    public async Task CreateRoomLive_StampsFirstEntryGrace_210SecondsAfterGoingLive()
+    {
+        var savedRoom = CaptureSavedRoom();
+
+        var result = await CreateService().CreateRoomAsync(RoomDto(), Guid.NewGuid());
+
+        var saved = savedRoom();
+        Assert.True(result.Succeeded, result.Message);
+        Assert.NotNull(saved);
+        Assert.Equal(RoomStatus.Live, saved!.Status);
+        Assert.NotNull(saved.WentLiveAt);
+        Assert.NotNull(saved.HostDisconnectedAt);
+        Assert.InRange(
+            (saved.HostDisconnectedAt!.Value - saved.WentLiveAt!.Value).TotalSeconds,
+            208,
+            212);
+    }
+
+    [Fact]
+    public async Task CreateRoomScheduled_LeavesHostDisconnectedAtNull()
+    {
+        var savedRoom = CaptureSavedRoom();
+
+        var result = await CreateService().CreateRoomAsync(
+            RoomDto(DateTime.UtcNow.AddHours(2)), Guid.NewGuid());
+
+        var saved = savedRoom();
+        Assert.True(result.Succeeded, result.Message);
+        Assert.NotNull(saved);
+        Assert.Equal(RoomStatus.Scheduled, saved!.Status);
+        Assert.Null(saved.HostDisconnectedAt);
+    }
+
+    [Theory]
+    [InlineData(30)]
+    [InlineData(90)]
+    public async Task CreateRoomLive_FirstEntryGraceNoLongerThanReconnect_StampsAtGoLiveTime(
+        int firstEntryGraceSeconds)
+    {
+        var lifecycle = new RoomLifecycleSettings
+        {
+            HostFirstEntryGraceSeconds = firstEntryGraceSeconds
+        };
+        var savedRoom = CaptureSavedRoom();
+
+        var result = await CreateService(lifecycle).CreateRoomAsync(RoomDto(), Guid.NewGuid());
+
+        var saved = savedRoom();
+        Assert.True(result.Succeeded, result.Message);
+        Assert.NotNull(saved?.WentLiveAt);
+        Assert.NotNull(saved!.HostDisconnectedAt);
+        Assert.Equal(saved.WentLiveAt, saved.HostDisconnectedAt);
+    }
+
+    [Fact]
+    public async Task FirstEntryGraceSweep_At299SecondsAfterGoLive_LeavesRoomLive()
+    {
+        var hostId = Guid.NewGuid();
+        var savedRoom = CaptureSavedRoom();
+        var service = CreateService();
+        Assert.True((await service.CreateRoomAsync(RoomDto(), hostId)).Succeeded);
+        var room = savedRoom()!;
+        WireExpiredGraceQuery(room);
+
+        var cutoff = room.WentLiveAt!.Value.AddSeconds(299 - 90);
+        var ended = await service.EndRoomsWithExpiredHostGraceAsync(cutoff);
+
+        Assert.Empty(ended);
+        Assert.Equal(RoomStatus.Live, room.Status);
+        _liveKit.Verify(l => l.CloseRoomAsync(It.IsAny<Guid>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task FirstEntryGraceSweep_At301SecondsAfterGoLive_EndsRoomAsHostDisconnected()
+    {
+        var hostId = Guid.NewGuid();
+        var savedRoom = CaptureSavedRoom();
+        var service = CreateService();
+        Assert.True((await service.CreateRoomAsync(RoomDto(), hostId)).Succeeded);
+        var room = savedRoom()!;
+        var participants = room.Participants.ToList();
+        Assert.NotEmpty(participants);
+        WireExpiredGraceQuery(room);
+        _roomRepo.Setup(r => r.GetByIdAsync(room.Id)).ReturnsAsync(room);
+        _roomRepo.Setup(r => r.GetRoomParticipantsAsync(room.Id)).ReturnsAsync(participants);
+
+        string? capturedEndReason = null;
+        _eventTracker.Setup(t => t.Track(
+                EventTypes.RoomEnded, It.IsAny<Guid?>(), It.IsAny<object>(),
+                It.IsAny<string?>(), It.IsAny<Guid?>(), It.IsAny<Guid?>(), It.IsAny<byte>()))
+            .Callback<string, Guid?, object?, string?, Guid?, Guid?, byte>((_, _, props, _, _, _, _) =>
+                capturedEndReason = props?.GetType().GetProperty("endReason")?
+                    .GetValue(props)?.ToString());
+
+        var cutoff = room.WentLiveAt!.Value.AddSeconds(301 - 90);
+        var ended = await service.EndRoomsWithExpiredHostGraceAsync(cutoff);
+
+        Assert.Single(ended);
+        Assert.Equal(room.Id, ended[0]);
+        Assert.Equal(RoomStatus.Ended, room.Status);
+        Assert.Equal(RoomEndReasons.HostDisconnected, capturedEndReason);
+        _liveKit.Verify(l => l.CloseRoomAsync(room.Id), Times.Once);
+        Assert.All(participants, p => Assert.NotEqual(ParticipantStatus.Active, p.Status));
+    }
+
+    [Fact]
+    public async Task MarkHostDisconnected_AfterFirstEntry_StampsCurrentTimeNotFirstEntryWindow()
+    {
+        var hostId = Guid.NewGuid();
+        var room = LiveRoom(hostId);
+        _roomRepo.Setup(r => r.GetByIdAsync(room.Id)).ReturnsAsync(room);
+        var before = DateTime.UtcNow;
+
+        var started = await CreateService().MarkHostDisconnectedAsync(room.Id, hostId);
+        var after = DateTime.UtcNow;
+
+        Assert.True(started);
+        Assert.NotNull(room.HostDisconnectedAt);
+        Assert.InRange(room.HostDisconnectedAt!.Value, before.AddSeconds(-1), after.AddSeconds(1));
     }
 }

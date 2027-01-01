@@ -1,11 +1,22 @@
 using System.Net;
+using Cocorra.API.Hubs;
+using Cocorra.API.Services;
 using Cocorra.BLL.Services.AccountDeletion;
 using Cocorra.BLL.Services.Email;
 using Cocorra.BLL.Services.EventTracking;
+using Cocorra.BLL.Services.LiveKit;
+using Cocorra.BLL.Services.NotificationService;
+using Cocorra.BLL.Services.RoomService;
+using Cocorra.BLL.Services.Upload;
 using Cocorra.DAL.AppMetaData;
 using Cocorra.DAL.Enums;
 using Cocorra.DAL.Models;
+using Cocorra.DAL.Repository.RoomRepository;
+using MediatR;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Moq;
 
 namespace Cocorra.Tests.AccountDeletion;
@@ -35,6 +46,7 @@ public sealed class AccountDeletionServiceTests : IDisposable
         Assert.Null(row.PasswordHash);
         Assert.Null(row.PhoneNumber);
         Assert.Null(row.Bio);
+        Assert.Null(row.BirthDate);
         Assert.Null(row.MBTI);
         Assert.Null(row.ProfilePicturePath);
         Assert.Null(row.VoiceVerificationPath);
@@ -357,5 +369,129 @@ public sealed class AccountDeletionServiceTests : IDisposable
         Assert.True(created.Succeeded, string.Join(", ", created.Errors.Select(e => e.Description)));
         Assert.NotEqual(user.Id, fresh.Id);
         Assert.Equal(UserStatus.Deleted, (await _h.ReloadAsync(user.Id)).Status);
+    }
+
+    [Fact]
+    public async Task DeleteOwnAccount_WithRealRoomServiceAndRealTerminator_RemovesFromLiveKitForEveryJoinedRoomAndAbortsConnections()
+    {
+        var host = await _h.CreateUserAsync("realhost");
+        var user = await _h.CreateUserAsync("realroomer");
+        var joinedLive1 = Guid.NewGuid();
+        var joinedLive2 = Guid.NewGuid();
+        var leftLive = Guid.NewGuid();
+        var endedRoom = Guid.NewGuid();
+
+        await using (var db = _h.NewContext())
+        {
+            db.Rooms.AddRange(
+                new Room { Id = joinedLive1, HostId = host.Id, RoomTitle = "live-1", Status = RoomStatus.Live, StartDate = DateTime.UtcNow, Category = RoomCategory.MentalHealth },
+                new Room { Id = joinedLive2, HostId = host.Id, RoomTitle = "live-2", Status = RoomStatus.Live, StartDate = DateTime.UtcNow, Category = RoomCategory.MentalHealth },
+                new Room { Id = leftLive, HostId = host.Id, RoomTitle = "left-live", Status = RoomStatus.Live, StartDate = DateTime.UtcNow, Category = RoomCategory.MentalHealth },
+                new Room { Id = endedRoom, HostId = host.Id, RoomTitle = "ended", Status = RoomStatus.Ended, StartDate = DateTime.UtcNow, Category = RoomCategory.MentalHealth });
+            db.RoomParticipants.AddRange(
+                new RoomParticipant { RoomId = joinedLive1, UserId = user.Id, Status = ParticipantStatus.Active, IsOnStage = true, JoinedAt = DateTime.UtcNow },
+                new RoomParticipant { RoomId = joinedLive2, UserId = user.Id, Status = ParticipantStatus.Active, JoinedAt = DateTime.UtcNow },
+                new RoomParticipant { RoomId = leftLive, UserId = user.Id, Status = ParticipantStatus.Left, JoinedAt = DateTime.UtcNow },
+                new RoomParticipant { RoomId = endedRoom, UserId = user.Id, Status = ParticipantStatus.Active, JoinedAt = DateTime.UtcNow });
+            await db.SaveChangesAsync();
+        }
+
+        var realRoomService = new RoomService(
+            new RoomRepository(_h.Context),
+            Mock.Of<IMediator>(),
+            Mock.Of<IUploadImage>(),
+            _h.Configuration,
+            Mock.Of<IPushNotificationService>(),
+            _h.UserManager,
+            _h.LiveKitService.Object,
+            Options.Create(new LiveKitSettings { ServerUrl = "wss://lk.test", ApiKey = "k", ApiSecret = "s" }),
+            _h.EventTracker.Object,
+            NullLogger<RoomService>.Instance);
+
+        var hubContextMock = new Mock<IHubContext<RoomHub>>();
+        var clientsMock = new Mock<IHubClients>();
+        var userProxyMock = new Mock<IClientProxy>();
+        hubContextMock.Setup(h => h.Clients).Returns(clientsMock.Object);
+        clientsMock.Setup(c => c.User(user.Id.ToString())).Returns(userProxyMock.Object);
+
+        var revokerMock = new Mock<IStaffConnectionRevoker>();
+        var realNotifier = new SignalRNotifier(hubContextMock.Object, revokerMock.Object, _h.Context, _h.LiveKitService.Object);
+        var realTerminator = new SignalRSessionTerminator(realNotifier);
+
+        var roomConn = new Mock<HubCallerContext>();
+        roomConn.SetupGet(c => c.ConnectionId).Returns($"del-room-{Guid.NewGuid():N}");
+        roomConn.SetupGet(c => c.UserIdentifier).Returns(user.Id.ToString());
+        var chatConn = new Mock<HubCallerContext>();
+        chatConn.SetupGet(c => c.ConnectionId).Returns($"del-chat-{Guid.NewGuid():N}");
+        chatConn.SetupGet(c => c.UserIdentifier).Returns(user.Id.ToString());
+        UserConnectionRegistry.Track(roomConn.Object);
+        UserConnectionRegistry.Track(chatConn.Object);
+
+        var service = _h.CreateDeletionService(roomService: realRoomService, sessionTerminator: realTerminator);
+
+        var result = await service.DeleteOwnAccountAsync(user.Id);
+
+        Assert.Equal(HttpStatusCode.OK, result.StatusCode);
+        Assert.Equal(UserStatus.Deleted, (await _h.ReloadAsync(user.Id)).Status);
+
+        await using (var after = _h.NewContext())
+        {
+            Assert.Equal(ParticipantStatus.Left, (await after.RoomParticipants.AsNoTracking().SingleAsync(p => p.RoomId == joinedLive1 && p.UserId == user.Id)).Status);
+            Assert.Equal(ParticipantStatus.Left, (await after.RoomParticipants.AsNoTracking().SingleAsync(p => p.RoomId == joinedLive2 && p.UserId == user.Id)).Status);
+        }
+
+        _h.LiveKitService.Verify(l => l.RemoveParticipantAsync(joinedLive1, user.Id), Times.Once);
+        _h.LiveKitService.Verify(l => l.RemoveParticipantAsync(joinedLive2, user.Id), Times.Once);
+        _h.LiveKitService.Verify(l => l.RemoveParticipantAsync(leftLive, user.Id), Times.Never);
+        _h.LiveKitService.Verify(l => l.RemoveParticipantAsync(endedRoom, user.Id), Times.Never);
+        userProxyMock.Verify(p => p.SendCoreAsync("ForceLogout", It.Is<object?[]>(a => a.Length == 1), default), Times.Once);
+        roomConn.Verify(c => c.Abort(), Times.Once);
+        chatConn.Verify(c => c.Abort(), Times.Once);
+    }
+
+    [Fact]
+    public async Task DeleteOwnAccount_WhenLiveKitThrowsOrHangsOrCleanupFails_CompletesWithinTimeoutAndDeletesAccount()
+    {
+        var host = await _h.CreateUserAsync("host-timeout");
+        var user = await _h.CreateUserAsync("user-timeout");
+        var cleanupFailsRoom = Guid.NewGuid();
+        var hangingRoom = Guid.NewGuid();
+        var healthyRoom = Guid.NewGuid();
+
+        await using (var db = _h.NewContext())
+        {
+            db.Rooms.AddRange(
+                new Room { Id = cleanupFailsRoom, HostId = host.Id, RoomTitle = "r1", Status = RoomStatus.Live, StartDate = DateTime.UtcNow, Category = RoomCategory.MentalHealth },
+                new Room { Id = hangingRoom, HostId = host.Id, RoomTitle = "r2", Status = RoomStatus.Live, StartDate = DateTime.UtcNow, Category = RoomCategory.MentalHealth },
+                new Room { Id = healthyRoom, HostId = host.Id, RoomTitle = "r3", Status = RoomStatus.Live, StartDate = DateTime.UtcNow, Category = RoomCategory.MentalHealth });
+            db.RoomParticipants.AddRange(
+                new RoomParticipant { RoomId = cleanupFailsRoom, UserId = user.Id, Status = ParticipantStatus.Active, JoinedAt = DateTime.UtcNow },
+                new RoomParticipant { RoomId = hangingRoom, UserId = user.Id, Status = ParticipantStatus.Active, JoinedAt = DateTime.UtcNow },
+                new RoomParticipant { RoomId = healthyRoom, UserId = user.Id, Status = ParticipantStatus.Active, JoinedAt = DateTime.UtcNow });
+            await db.SaveChangesAsync();
+        }
+
+        _h.RoomService.Setup(r => r.LeaveRoomCleanupAsync(cleanupFailsRoom, user.Id))
+            .ThrowsAsync(new InvalidOperationException("DB cleanup error"));
+        _h.LiveKitService.Setup(l => l.RemoveParticipantAsync(cleanupFailsRoom, user.Id))
+            .ThrowsAsync(new HttpRequestException("LiveKit down"));
+
+        var neverCompleting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _h.LiveKitService.Setup(l => l.RemoveParticipantAsync(hangingRoom, user.Id))
+            .Returns(neverCompleting.Task);
+        _h.LiveKitService.Setup(l => l.RemoveParticipantAsync(healthyRoom, user.Id))
+            .Returns(Task.CompletedTask);
+
+        var service = _h.CreateDeletionService(
+            timeProvider: TimeProvider.System,
+            liveKitRemovalTimeout: TimeSpan.FromMilliseconds(50));
+
+        var result = await service.DeleteOwnAccountAsync(user.Id).WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal(HttpStatusCode.OK, result.StatusCode);
+        Assert.Equal(UserStatus.Deleted, (await _h.ReloadAsync(user.Id)).Status);
+        _h.LiveKitService.Verify(l => l.RemoveParticipantAsync(cleanupFailsRoom, user.Id), Times.Once);
+        _h.LiveKitService.Verify(l => l.RemoveParticipantAsync(hangingRoom, user.Id), Times.Once);
+        _h.LiveKitService.Verify(l => l.RemoveParticipantAsync(healthyRoom, user.Id), Times.Once);
     }
 }

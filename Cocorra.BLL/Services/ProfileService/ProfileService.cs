@@ -1,3 +1,4 @@
+using System.Text;
 using Cocorra.BLL.Services.Upload;
 using Cocorra.DAL.AppMetaData;
 using Cocorra.DAL.DTOS.ProfileDto;
@@ -12,6 +13,12 @@ namespace Cocorra.BLL.Services.ProfileService
 {
     public class ProfileService : ResponseHandler, IProfileService
     {
+        private const int MaxAvatarPresetKeyLength = 100;
+        private static readonly string[] AllowedPresetExtensions =
+        {
+            ".png", ".jpg", ".jpeg", ".webp", ".svg"
+        };
+
         private readonly UserManager<ApplicationUser> _userManager;
         private readonly IFriendRepository _friendRepo;
         private readonly IUploadImage _uploadImage;
@@ -65,7 +72,10 @@ namespace Cocorra.BLL.Services.ProfileService
             user.FirstName = dto.FirstName;
             user.LastName = dto.LastName;
             user.Bio = dto.Bio;
-            user.Age = dto.Age;
+            // The app sends back the age it loaded, which may be out of date by now.
+            user.Age = user.BirthDate is { } birthDate
+                ? AgePolicy.AgeFromBirthDate(birthDate, DateTime.UtcNow)
+                : dto.Age;
 
             var result = await _userManager.UpdateAsync(user);
             if (!result.Succeeded)
@@ -83,6 +93,7 @@ namespace Cocorra.BLL.Services.ProfileService
             ProfilePicturePath = user.ProfilePicturePath ?? "",
             Bio = user.Bio,
             Age = user.Age,
+            BirthDate = user.BirthDate,
             MBTI = user.MBTI,
             PreferredLanguage = SupportedLanguages.OrDefault(user.PreferredLanguage)
         };
@@ -116,20 +127,52 @@ namespace Cocorra.BLL.Services.ProfileService
 
         public async Task<Response<string>> UpdateAvatarPresetAsync(Guid userId, UpdateAvatarPresetDto dto)
         {
+            if (dto == null || !IsValidAvatarPresetKey(dto.AvatarPresetKey))
+                return BadRequest<string>("Invalid avatar preset.");
+
             var user = await _userManager.FindByIdAsync(userId.ToString());
             if (user == null) return NotFound<string>("User not found.");
 
-            // Update with preset key/path directly (no file upload)
             user.ProfilePicturePath = dto.AvatarPresetKey;
-            
-            var result = await _userManager.UpdateAsync(user);
 
+            var result = await _userManager.UpdateAsync(user);
             if (!result.Succeeded)
-            {
                 return BadRequest<string>("Failed to update avatar preset.");
-            }
 
             return Success(user.ProfilePicturePath, "Avatar preset updated successfully.");
+        }
+
+        private static bool IsValidAvatarPresetKey(string? presetKey)
+        {
+            if (string.IsNullOrEmpty(presetKey) || presetKey.Length > MaxAvatarPresetKeyLength)
+                return false;
+
+            var dotIndex = presetKey.IndexOf('.');
+            if (dotIndex >= 0 && !IsAllowedPresetExtension(presetKey.AsSpan(dotIndex)))
+                return false;
+
+            var stem = dotIndex >= 0 ? presetKey.AsSpan(0, dotIndex) : presetKey.AsSpan();
+            if (stem.IsEmpty || !char.IsAsciiLetterOrDigit(stem[0]))
+                return false;
+
+            foreach (var ch in stem[1..])
+            {
+                if (!char.IsAsciiLetterOrDigit(ch) && ch != '_' && ch != '-')
+                    return false;
+            }
+
+            return true;
+        }
+
+        private static bool IsAllowedPresetExtension(ReadOnlySpan<char> extension)
+        {
+            foreach (var allowed in AllowedPresetExtensions)
+            {
+                if (Ascii.EqualsIgnoreCase(extension, allowed))
+                    return true;
+            }
+
+            return false;
         }
     }
 }

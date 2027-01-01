@@ -32,8 +32,16 @@ namespace Cocorra.API.Services
             _logger = logger;
         }
 
-        public Task MessageReceivedAsync(TextRoomMessageDto message) =>
-            SendSafeAsync(_hub.Clients.Group(TextRoomHub.RoomGroup(message.RoomId)), MessageReceived, message);
+        public Task MessageReceivedAsync(
+            TextRoomMessageDto message,
+            IReadOnlyList<string>? excludedConnectionIds = null)
+        {
+            var groupName = TextRoomHub.RoomGroup(message.RoomId);
+            var target = excludedConnectionIds is { Count: > 0 }
+                ? _hub.Clients.GroupExcept(groupName, excludedConnectionIds)
+                : _hub.Clients.Group(groupName);
+            return SendSafeAsync(target, MessageReceived, message);
+        }
 
         public Task MessageDeletedAsync(Guid roomId, long messageId) =>
             SendSafeAsync(_hub.Clients.Group(TextRoomHub.RoomGroup(roomId)), MessageDeleted, new { roomId, messageId });

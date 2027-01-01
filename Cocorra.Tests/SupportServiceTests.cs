@@ -405,20 +405,24 @@ public class SupportServiceTests
     {
         var reportId = Guid.NewGuid();
         var reportedUserId = Guid.NewGuid();
+        var originalStamp = "stamp-before-report-ban";
         var report = new Report { Id = reportId, ReportedUserId = reportedUserId, Status = "Open" };
         var reportedUser = new ApplicationUser
         {
             Id = reportedUserId,
             Status = UserStatus.Active,
             RefreshToken = "token",
-            FcmToken = "fcm_ban"
+            FcmToken = "fcm_ban",
+            SecurityStamp = originalStamp,
+            VoiceVerificationPath = "Uploads/Voices/report-ban.m4a",
+            VoiceVerificationSubmittedAtUtc = new DateTime(2026, 8, 1, 10, 0, 0, DateTimeKind.Utc),
+            VoiceVerificationVersion = 1
         };
 
         _supportRepoMock.Setup(r => r.GetReportByIdAsync(reportId)).ReturnsAsync(report);
         _userManagerMock.Setup(m => m.FindByIdAsync(reportedUserId.ToString())).ReturnsAsync(reportedUser);
         _userManagerMock.Setup(m => m.GetRolesAsync(reportedUser)).ReturnsAsync(new List<string> { AppRoles.User });
         _userManagerMock.Setup(m => m.UpdateAsync(reportedUser)).ReturnsAsync(IdentityResult.Success);
-        _userManagerMock.Setup(m => m.UpdateSecurityStampAsync(reportedUser)).ReturnsAsync(IdentityResult.Success);
 
         var dto = new TakeReportActionDto
         {
@@ -430,11 +434,23 @@ public class SupportServiceTests
 
         Assert.True(result.Succeeded);
         Assert.Equal(UserStatus.Banned, reportedUser.Status);
+        Assert.True(reportedUser.LockoutEnabled);
+        Assert.True(reportedUser.LockoutEnd > DateTimeOffset.UtcNow.AddYears(99));
         Assert.Null(reportedUser.RefreshToken);
         Assert.Null(reportedUser.FcmToken);
+        Assert.Null(reportedUser.VoiceVerificationPath);
+        Assert.Null(reportedUser.VoiceVerificationSubmittedAtUtc);
+        Assert.Equal(2, reportedUser.VoiceVerificationVersion);
+        Assert.False(string.IsNullOrWhiteSpace(reportedUser.SecurityStamp));
+        Assert.NotEqual(originalStamp, reportedUser.SecurityStamp);
 
-        _userManagerMock.Verify(m => m.UpdateSecurityStampAsync(reportedUser), Times.Once);
-        _realTimeNotifierMock.Verify(n => n.ForceLogoutAsync(reportedUserId, It.IsAny<string>()), Times.Once);
+        _userManagerMock.Verify(m => m.UpdateAsync(reportedUser), Times.Once);
+        _userManagerMock.Verify(m => m.SetLockoutEnabledAsync(It.IsAny<ApplicationUser>(), It.IsAny<bool>()), Times.Never);
+        _userManagerMock.Verify(m => m.SetLockoutEndDateAsync(It.IsAny<ApplicationUser>(), It.IsAny<DateTimeOffset?>()), Times.Never);
+        _userManagerMock.Verify(m => m.UpdateSecurityStampAsync(It.IsAny<ApplicationUser>()), Times.Never);
+        _realTimeNotifierMock.Verify(
+            n => n.ForceLogoutAsync(reportedUserId, It.IsAny<string>(), It.Is<DateTimeOffset?>(d => d.HasValue && d.Value > DateTimeOffset.UtcNow.AddYears(99))),
+            Times.Once);
         _notificationRepoMock.Verify(n => n.AddAsync(It.Is<Notification>(notif =>
             notif.UserId == reportedUserId &&
             notif.Type == NotificationType.AdminWarning)), Times.Once);

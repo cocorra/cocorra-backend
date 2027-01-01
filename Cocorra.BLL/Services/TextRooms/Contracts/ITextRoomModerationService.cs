@@ -20,8 +20,9 @@ namespace Cocorra.BLL.Services.TextRooms
         Task<Response<string>> MuteUserAsync(Guid roomId, Guid userId, int minutes, string? reason, StaffActor actor);
 
         /// <summary>
-        /// Marks the participant kicked (cannot rejoin this room), drops their presence and
-        /// connections from the room group; broadcasts TextRoomKicked. Audit: TextRoomUserKicked.
+        /// Marks the participant kicked (cannot access any room in the family), drops their
+        /// presence and connections from every room in the family, broadcasts TextRoomKicked
+        /// for each affected room and publishes presence. Audit: TextRoomUserKicked once.
         /// </summary>
         Task<Response<string>> KickUserAsync(Guid roomId, Guid userId, string? reason, StaffActor actor);
     }

@@ -48,7 +48,8 @@ namespace Cocorra.API.Controllers
             if (!User.TryGetUserId(out var userId))
                 return Unauthorized();
 
-            var response = await _textRoomService.GetMessagesAsync(roomId, userId, beforeId, limit);
+            var response = await _textRoomService.GetMessagesAsync(
+                roomId, userId, beforeId, limit, User.IsTextRoomStaff());
             return StatusCode((int)response.StatusCode, response);
         }
     }

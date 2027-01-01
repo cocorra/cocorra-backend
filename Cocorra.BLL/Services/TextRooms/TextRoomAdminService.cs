@@ -26,6 +26,7 @@ namespace Cocorra.BLL.Services.TextRooms
         private readonly ITextRoomBroadcaster _broadcaster;
         private readonly ITextRoomSettingsProvider _settingsProvider;
         private readonly IAuditLogService _auditLog;
+        private readonly TextRoomFamilyLockProvider _familyLocks;
         private readonly TimeProvider _time;
 
         public TextRoomAdminService(
@@ -34,6 +35,7 @@ namespace Cocorra.BLL.Services.TextRooms
             ITextRoomBroadcaster broadcaster,
             ITextRoomSettingsProvider settingsProvider,
             IAuditLogService auditLog,
+            TextRoomFamilyLockProvider familyLocks,
             TimeProvider time)
         {
             _db = db;
@@ -41,6 +43,7 @@ namespace Cocorra.BLL.Services.TextRooms
             _broadcaster = broadcaster;
             _settingsProvider = settingsProvider;
             _auditLog = auditLog;
+            _familyLocks = familyLocks;
             _time = time;
         }
 
@@ -201,27 +204,43 @@ namespace Cocorra.BLL.Services.TextRooms
             if (!await CanManageRoomsAsync(actor))
                 return Forbidden<string>(ManagePermissionDeniedMessage);
 
-            var target = await _db.TextRooms.FirstOrDefaultAsync(r => r.Id == roomId);
-            if (target is null)
+            var (heldGate, _) = await _familyLocks.AcquireForRoomAsync(_db, roomId);
+            if (heldGate is null)
                 return NotFound<string>("Text room not found.");
-            if (target.Status == TextRoomStatus.Closed)
-                return Conflict<string>("Text room is already closed.");
 
             var closeReason = NormalizeCloseReason(reason);
-            var previousStatus = target.Status.ToString();
-            var primaryId = target.ParentRoomId ?? target.Id;
-            var family = await LoadOpenFamilyAsync(primaryId);
-
-            var now = _time.GetUtcNow().UtcDateTime;
-            foreach (var member in family)
+            TextRoom target;
+            string previousStatus;
+            Guid primaryId;
+            List<TextRoom> family;
+            try
             {
-                member.Status = TextRoomStatus.Closed;
-                member.ClosedAt = now;
-                member.CloseReason = closeReason;
-                member.UpdatedAt = now;
-            }
+                var found = await _db.TextRooms.FirstOrDefaultAsync(r => r.Id == roomId);
+                if (found is null)
+                    return NotFound<string>("Text room not found.");
+                if (found.Status == TextRoomStatus.Closed)
+                    return Conflict<string>("Text room is already closed.");
 
-            await _db.SaveChangesAsync();
+                target = found;
+                previousStatus = target.Status.ToString();
+                primaryId = target.ParentRoomId ?? target.Id;
+                family = await LoadOpenFamilyAsync(primaryId);
+
+                var now = _time.GetUtcNow().UtcDateTime;
+                foreach (var member in family)
+                {
+                    member.Status = TextRoomStatus.Closed;
+                    member.ClosedAt = now;
+                    member.CloseReason = closeReason;
+                    member.UpdatedAt = now;
+                }
+
+                await _db.SaveChangesAsync();
+            }
+            finally
+            {
+                heldGate.Release();
+            }
 
             await RecordRoomAuditAsync(
                 AuditActions.TextRoomClosed,
@@ -235,6 +254,9 @@ namespace Cocorra.BLL.Services.TextRooms
 
             foreach (var member in family)
                 await _broadcaster.RoomClosedAsync(member.Id, closeReason);
+
+            foreach (var member in family)
+                _presence.RemoveRoom(member.Id);
 
             await _broadcaster.RoomListChangedAsync();
             return Success("Text room closed.");

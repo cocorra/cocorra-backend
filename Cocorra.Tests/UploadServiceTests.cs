@@ -238,7 +238,6 @@ public class UploadServiceTests
 
     [Theory]
     [InlineData("Uploads/img/Support/s.png")]
-    [InlineData("/Uploads/img/Support/s.png")]
     [InlineData("https://s3.cocorra.com/cocorra-bucket/Uploads/img/Support/s.png")]
     public void DeleteImage_AcceptsKeyOrFullUrl(string stored)
     {
@@ -250,6 +249,131 @@ public class UploadServiceTests
         _s3Mock.Verify(s => s.DeleteObjectAsync(It.Is<DeleteObjectRequest>(r =>
             r.BucketName == "cocorra-bucket" &&
             r.Key == "Uploads/img/Support/s.png"), default), Times.Once);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("avatar1_key")]
+    [InlineData("avatar_1.png")]
+    [InlineData("Uploads/img/Profiles/.")]
+    [InlineData("Uploads/img/Profiles/..")]
+    [InlineData("Uploads/img/./Profiles/x.jpg")]
+    [InlineData("Uploads/img/../Voices/v.m4a")]
+    [InlineData("Uploads/img/Profiles/../../Html/confirmEmail.html")]
+    [InlineData("Uploads\\img\\Profiles\\..\\..\\Html\\confirmEmail.html")]
+    [InlineData("https://s3.cocorra.com/cocorra-bucket/Uploads/img/Profiles/%2e%2e/Other/x.jpg")]
+    [InlineData("https://s3.cocorra.com/cocorra-bucket/Uploads/img/Profiles/%2e%2e/%2e%2e/Voices/v.m4a")]
+    [InlineData("https://s3.cocorra.com/cocorra-bucket/Uploads/img/Profiles/%2e%2e%2f%2e%2e%2fVoices%2fv.m4a")]
+    [InlineData("https://s3.cocorra.com/cocorra-bucket/Uploads/img/Profiles/%2e%2e%5c%2e%2e%5cVoices%5cv.m4a")]
+    [InlineData("https://s3.cocorra.com/cocorra-bucket/Uploads/img/Profiles/..%5C..%5CVoices%5Cv.m4a")]
+    [InlineData("https://s3.cocorra.com/cocorra-bucket/Uploads/img/Profiles/a%5Cb.jpg")]
+    [InlineData("Uploads/Voices/v.m4a")]
+    [InlineData("https://s3.cocorra.com/cocorra-bucket/Uploads/Voices/v.m4a")]
+    [InlineData("Html/confirmEmail.html")]
+    [InlineData("System/388f7e03b835e6ca1f7c156816047a360bf18efe.png")]
+    [InlineData("/Uploads/img/Profiles/x.jpg")]
+    [InlineData("/Uploads/img/Support/s.png")]
+    [InlineData("\\Uploads\\img\\Profiles\\x.jpg")]
+    [InlineData("C:\\Uploads\\img\\Profiles\\x.jpg")]
+    [InlineData("C:Uploads/img/Profiles/x.jpg")]
+    [InlineData("file:///Uploads/img/Profiles/x.jpg")]
+    [InlineData("../wwwroot-sibling/secret.png")]
+    [InlineData("Uploads/img/../../../wwwroot-sibling/secret.png")]
+    [InlineData("Uploads/img/../../../wwwroot-sibling/Uploads/img/Profiles/secret.png")]
+    [InlineData("Uploads/img/x.jpg")]
+    [InlineData("Uploads/img//Profiles/x.jpg")]
+    [InlineData("Uploads/img/Profiles/")]
+    [InlineData("https://s3.cocorra.com/other-bucket/Uploads/img/Profiles/x.jpg")]
+    [InlineData("Error:ServerException")]
+    public void DeleteImage_DisallowedPath_DeletesNothingInBucketOrOnDisk(string? stored)
+    {
+        using var temp = new TempWebRootScope();
+        var protectedFiles = new[]
+        {
+            temp.CreateWebRootFile("avatar1_key"),
+            temp.CreateWebRootFile("avatar_1.png"),
+            temp.CreateWebRootFile("Html/confirmEmail.html"),
+            temp.CreateWebRootFile("System/388f7e03b835e6ca1f7c156816047a360bf18efe.png"),
+            temp.CreateWebRootFile("Uploads/Voices/v.m4a"),
+            temp.CreateWebRootFile("Uploads/img/x.jpg"),
+            temp.CreateWebRootFile("Uploads/img/Profiles/x.jpg"),
+            temp.CreateWebRootFile("Uploads/img/Support/s.png"),
+            temp.CreateWebRootFile("Uploads/img/Other/x.jpg"),
+            temp.CreateSiblingFile("secret.png"),
+            temp.CreateSiblingFile("Uploads/img/Profiles/secret.png")
+        };
+
+        _envMock.Setup(e => e.WebRootPath).Returns(temp.WebRoot);
+
+        CreateImageService().DeleteImage(stored);
+
+        _s3Mock.Verify(
+            s => s.DeleteObjectAsync(It.IsAny<DeleteObjectRequest>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+        foreach (var file in protectedFiles)
+        {
+            Assert.True(File.Exists(file), $"Expected protected file to remain untouched: {file}");
+        }
+    }
+
+    [Fact]
+    public void DeleteImage_RootedAbsolutePathOnDisk_DeletesNothingInBucketOrOnDisk()
+    {
+        using var temp = new TempWebRootScope();
+        var outsideFile = temp.CreateSiblingFile("rooted-target.png");
+        _envMock.Setup(e => e.WebRootPath).Returns(temp.WebRoot);
+
+        CreateImageService().DeleteImage(outsideFile);
+
+        _s3Mock.Verify(
+            s => s.DeleteObjectAsync(It.IsAny<DeleteObjectRequest>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+        Assert.True(File.Exists(outsideFile));
+    }
+
+    [Theory]
+    [InlineData("Uploads/img/Support/s.png", "Uploads/img/Support/s.png")]
+    [InlineData("Uploads/img/Profiles/nested/pic.jpg", "Uploads/img/Profiles/nested/pic.jpg")]
+    [InlineData("Uploads/Images/Profiles/legacy.jpg", "Uploads/Images/Profiles/legacy.jpg")]
+    [InlineData("Uploads\\Images\\Profiles\\legacy.jpg", "Uploads/Images/Profiles/legacy.jpg")]
+    [InlineData("uploads/images/Profiles/legacy.jpg", "uploads/images/Profiles/legacy.jpg")]
+    public void DeleteImage_ValidRelativeAndLegacyPaths_DeletesFromBucketAndWebRoot(string stored, string expectedKey)
+    {
+        using var temp = new TempWebRootScope();
+        var localFile = temp.CreateWebRootFile(expectedKey);
+        _envMock.Setup(e => e.WebRootPath).Returns(temp.WebRoot);
+        _s3Mock.Setup(s => s.DeleteObjectAsync(It.IsAny<DeleteObjectRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DeleteObjectResponse());
+
+        CreateImageService().DeleteImage(stored);
+
+        _s3Mock.Verify(s => s.DeleteObjectAsync(
+            It.Is<DeleteObjectRequest>(r =>
+                r.BucketName == "cocorra-bucket" &&
+                r.Key == expectedKey),
+            It.IsAny<CancellationToken>()), Times.Once);
+        Assert.False(File.Exists(localFile));
+    }
+
+    [Fact]
+    public void DeleteImage_ValidFullUrl_DeletesFromBucketWithoutTouchingDisk()
+    {
+        using var temp = new TempWebRootScope();
+        var localFile = temp.CreateWebRootFile("Uploads/img/Profiles/pic.jpg");
+        _envMock.Setup(e => e.WebRootPath).Returns(temp.WebRoot);
+        _s3Mock.Setup(s => s.DeleteObjectAsync(It.IsAny<DeleteObjectRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DeleteObjectResponse());
+
+        CreateImageService().DeleteImage("https://s3.cocorra.com/cocorra-bucket/Uploads/img/Profiles/pic.jpg");
+
+        _s3Mock.Verify(s => s.DeleteObjectAsync(
+            It.Is<DeleteObjectRequest>(r =>
+                r.BucketName == "cocorra-bucket" &&
+                r.Key == "Uploads/img/Profiles/pic.jpg"),
+            It.IsAny<CancellationToken>()), Times.Once);
+        Assert.True(File.Exists(localFile));
     }
 
     [Theory]
@@ -345,5 +469,40 @@ public class UploadServiceTests
 
         _s3Mock.Verify(s => s.PutObjectAsync(It.IsAny<PutObjectRequest>(), default), Times.Exactly(2));
         _s3Mock.Verify(s => s.PutObjectAsync(It.Is<PutObjectRequest>(r => r.DisablePayloadSigning == true), default), Times.Never);
+    }
+
+    private sealed class TempWebRootScope : IDisposable
+    {
+        private readonly string _root;
+        private readonly string _siblingRoot;
+
+        public string WebRoot { get; }
+
+        public TempWebRootScope()
+        {
+            _root = Path.Combine(Path.GetTempPath(), $"cocorra-upload-tests-{Guid.NewGuid():N}");
+            WebRoot = Path.Combine(_root, "wwwroot");
+            _siblingRoot = Path.Combine(_root, "wwwroot-sibling");
+            Directory.CreateDirectory(WebRoot);
+            Directory.CreateDirectory(_siblingRoot);
+        }
+
+        public string CreateWebRootFile(string relativePath) => CreateFile(WebRoot, relativePath);
+
+        public string CreateSiblingFile(string relativePath) => CreateFile(_siblingRoot, relativePath);
+
+        private static string CreateFile(string baseDir, string relativePath)
+        {
+            var fullPath = Path.Combine(baseDir, relativePath.Replace('/', Path.DirectorySeparatorChar));
+            Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+            File.WriteAllText(fullPath, "test-content");
+            return fullPath;
+        }
+
+        public void Dispose()
+        {
+            if (Directory.Exists(_root))
+                Directory.Delete(_root, recursive: true);
+        }
     }
 }

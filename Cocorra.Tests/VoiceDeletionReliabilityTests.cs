@@ -588,15 +588,19 @@ public class VoiceDeletionReliabilityTests : IDisposable
             .ReturnsAsync(IdentityResult.Failed(new IdentityError { Code = "ConcurrencyFailure", Description = "Conflict" }));
 
         var uploadVoiceMock = new Mock<IUploadVoice>();
-        var adminService = CreateAdminService(db, userManagerMock.Object, uploadVoiceMock.Object);
+        var blockedDevicesMock = new Mock<IBlockedDevicesRepository>();
+        var adminService = CreateAdminService(db, userManagerMock.Object, uploadVoiceMock.Object, blockedDevicesMock.Object);
 
-        await adminService.BlockDeviceAndEmailAsync(
+        var result = await adminService.BlockDeviceAndEmailAsync(
             new BlockDeviceAndEmailDto { Email = user.Email, Reason = "Severe abuse" },
             Guid.NewGuid());
 
+        Assert.False(result.Succeeded);
+        Assert.Equal(HttpStatusCode.Conflict, result.StatusCode);
         uploadVoiceMock.Verify(
             v => v.DeleteVoiceAsync(It.IsAny<string?>(), It.IsAny<Guid?>(), It.IsAny<string>()),
             Times.Never);
+        blockedDevicesMock.Verify(b => b.BlockAllDevicesForUserAsync(It.IsAny<Guid>()), Times.Never);
     }
 
     [Fact]
@@ -684,33 +688,43 @@ public class VoiceDeletionReliabilityTests : IDisposable
         var userManagerMock = TestIdentityHelper.CreateMockUserManager();
         userManagerMock.Setup(m => m.FindByIdAsync(reportedUserId.ToString())).ReturnsAsync(reportedUser);
         userManagerMock.Setup(m => m.GetRolesAsync(reportedUser)).ReturnsAsync(new List<string> { AppRoles.User });
-        userManagerMock.Setup(m => m.SetLockoutEnabledAsync(reportedUser, true)).ReturnsAsync(IdentityResult.Success);
-        userManagerMock.Setup(m => m.SetLockoutEndDateAsync(reportedUser, It.IsAny<DateTimeOffset?>())).ReturnsAsync(IdentityResult.Success);
         userManagerMock.Setup(m => m.UpdateAsync(reportedUser))
             .ReturnsAsync(IdentityResult.Failed(new IdentityError { Code = "ConcurrencyFailure", Description = "Conflict" }));
 
         var uploadVoiceMock = new Mock<IUploadVoice>();
+        var notificationRepoMock = new Mock<INotificationRepository>();
+        var realTimeMock = new Mock<IRealTimeNotifier>();
+        var pushMock = new Mock<IPushNotificationService>();
         var supportService = new SupportService(
             supportRepoMock.Object,
             Mock.Of<IUploadImage>(),
             uploadVoiceMock.Object,
             userManagerMock.Object,
-            Mock.Of<INotificationRepository>(),
-            Mock.Of<IRealTimeNotifier>(),
-            Mock.Of<IPushNotificationService>(),
+            notificationRepoMock.Object,
+            realTimeMock.Object,
+            pushMock.Object,
             Mock.Of<IEventTracker>(),
             NullLogger<SupportService>.Instance,
             new FakePrivateFileUrlIssuer(),
             new ConfigurationBuilder().Build());
 
-        await supportService.TakeActionOnReportAsync(
+        var result = await supportService.TakeActionOnReportAsync(
             report.Id,
             new TakeReportActionDto { Action = AdminReportAction.BanUser, Reason = "Confirmed violation" },
             Guid.NewGuid(),
             callerIsAdmin: true);
 
+        Assert.False(result.Succeeded);
+        Assert.Equal(HttpStatusCode.Conflict, result.StatusCode);
+        Assert.Equal(ReportStatus.Open, report.StatusCode);
         uploadVoiceMock.Verify(
             v => v.DeleteVoiceAsync(It.IsAny<string?>(), It.IsAny<Guid?>(), It.IsAny<string>()),
+            Times.Never);
+        supportRepoMock.Verify(r => r.UpdateReportAsync(It.IsAny<Report>()), Times.Never);
+        notificationRepoMock.Verify(n => n.AddAsync(It.IsAny<Notification>()), Times.Never);
+        realTimeMock.Verify(r => r.ForceLogoutAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DateTimeOffset?>()), Times.Never);
+        pushMock.Verify(
+            p => p.SendPushNotificationAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, string>>()),
             Times.Never);
     }
 

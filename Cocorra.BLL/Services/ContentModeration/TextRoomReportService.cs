@@ -60,12 +60,16 @@ namespace Cocorra.BLL.Services.ContentModeration
             if (message is null || message.IsDeleted || message.TextRoom is null)
                 return NotFound<TextRoomReportResultDto>("Message not found.");
 
+            var primaryId = TextRoomFamily.PrimaryIdOf(message.TextRoom);
+            if (await TextRoomFamily.IsUserKickedAsync(_db, primaryId, reporterId))
+                return Forbidden<TextRoomReportResultDto>("Only room participants can report messages in this room.");
+
             if (message.SenderId == reporterId)
                 return BadRequest<TextRoomReportResultDto>("You cannot report your own message.");
 
             var isParticipant = await _db.TextRoomParticipants
                 .AsNoTracking()
-                .AnyAsync(p => p.TextRoomId == message.TextRoomId && p.UserId == reporterId);
+                .AnyAsync(p => p.TextRoomId == message.TextRoomId && p.UserId == reporterId && !p.IsKicked);
 
             if (!isParticipant)
                 return Forbidden<TextRoomReportResultDto>("Only room participants can report messages in this room.");

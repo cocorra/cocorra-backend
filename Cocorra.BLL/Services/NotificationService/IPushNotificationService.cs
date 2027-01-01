@@ -11,8 +11,6 @@ namespace Cocorra.BLL.Services.NotificationService
         Task SendPushNotificationAsync(string fcmToken, string title, string body, Dictionary<string, string> data);
         Task<MulticastPushResult> SendMulticastPushNotificationAsync(
             IReadOnlyList<string> fcmTokens,
-            string title,
-            string body,
-            Dictionary<string, string>? data = null);
+            MulticastPush push);
     }
 }

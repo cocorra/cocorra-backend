@@ -490,4 +490,494 @@ public class AuthServicesTests : IDisposable
         _uploadVoiceMock.Verify(u => u.SaveVoice(It.IsAny<Microsoft.AspNetCore.Http.IFormFile>()), Times.Never);
         Assert.Null(await userMgr.FindByEmailAsync("minor@cocorra.com"));
     }
+
+    [Fact]
+    public async Task RefreshTokenAsync_ActiveUserDuring24hSuspension_RefusesWithoutTokenPreservesRefreshTokenAndResumesAfterExpiry()
+    {
+        var (service, userMgr, roleMgr, db) = CreateService();
+        var (user, auth) = await CreateLoggedInUserAsync(service, userMgr, roleMgr, "muted-24h@cocorra.com");
+        var originalRefreshToken = auth.RefreshToken!;
+        var lockoutEnd = DateTimeOffset.UtcNow.AddHours(24);
+
+        await userMgr.SetLockoutEnabledAsync(user, true);
+        await userMgr.SetLockoutEndDateAsync(user, lockoutEnd);
+
+        var firstBlocked = await service.RefreshTokenAsync(new RefreshTokenDto { RefreshToken = originalRefreshToken });
+        var secondBlocked = await service.RefreshTokenAsync(new RefreshTokenDto { RefreshToken = originalRefreshToken });
+
+        foreach (var blocked in new[] { firstBlocked, secondBlocked })
+        {
+            Assert.False(blocked.Succeeded);
+            Assert.Equal(HttpStatusCode.Forbidden, blocked.StatusCode);
+            Assert.Equal(Cocorra.BLL.Base.ErrorCodes.AccountLocked, blocked.ErrorCode);
+            Assert.Null(blocked.Data);
+            Assert.NotNull(blocked.Meta);
+            using var metaDoc = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(blocked.Meta));
+            var returnedEnd = metaDoc.RootElement.GetProperty("lockoutEnd").GetDateTimeOffset();
+            Assert.Equal(lockoutEnd, returnedEnd);
+        }
+
+        var stillLockedUser = await db.Users.AsNoTracking().SingleAsync(u => u.Id == user.Id);
+        Assert.Equal(originalRefreshToken, stillLockedUser.RefreshToken);
+
+        var loadedForUnlock = (await userMgr.FindByIdAsync(user.Id.ToString()))!;
+        await userMgr.SetLockoutEndDateAsync(loadedForUnlock, DateTimeOffset.UtcNow.AddSeconds(-1));
+
+        var resumed = await service.RefreshTokenAsync(new RefreshTokenDto { RefreshToken = originalRefreshToken });
+
+        Assert.True(resumed.Succeeded);
+        Assert.Equal(HttpStatusCode.OK, resumed.StatusCode);
+        Assert.NotNull(resumed.Data);
+        Assert.False(string.IsNullOrWhiteSpace(resumed.Data!.Token));
+        Assert.False(string.IsNullOrWhiteSpace(resumed.Data.RefreshToken));
+        Assert.NotEqual(originalRefreshToken, resumed.Data.RefreshToken);
+
+        var resumedUser = await db.Users.AsNoTracking().SingleAsync(u => u.Id == user.Id);
+        Assert.Equal(resumed.Data.RefreshToken, resumedUser.RefreshToken);
+    }
+
+    [Theory]
+    [InlineData(UserStatus.Banned, "none", Cocorra.BLL.Base.ErrorCodes.AccountBanned)]
+    [InlineData(UserStatus.Banned, "expired", Cocorra.BLL.Base.ErrorCodes.AccountBanned)]
+    [InlineData(UserStatus.Banned, "active", Cocorra.BLL.Base.ErrorCodes.AccountBanned)]
+    [InlineData(UserStatus.Rejected, "none", Cocorra.BLL.Base.ErrorCodes.AccountRejected)]
+    [InlineData(UserStatus.Rejected, "expired", Cocorra.BLL.Base.ErrorCodes.AccountRejected)]
+    public async Task RefreshTokenAsync_BannedOrRejectedUser_Returns403DeletesTokenAndSubsequentRefreshReturnsInvalid(
+        UserStatus status,
+        string lockoutState,
+        string expectedErrorCode)
+    {
+        var (service, userMgr, _, db) = CreateService();
+        var email = $"refused-{status}-{lockoutState}-{Guid.NewGuid():N}@cocorra.com";
+        var token = $"rt-{Guid.NewGuid():N}";
+        var user = new ApplicationUser
+        {
+            UserName = email,
+            Email = email,
+            EmailConfirmed = true,
+            Status = status,
+            RefreshToken = token,
+            RefreshTokenExpiryTime = DateTime.UtcNow.AddDays(30)
+        };
+        Assert.True((await userMgr.CreateAsync(user, "Password123")).Succeeded);
+        if (lockoutState == "expired")
+        {
+            await userMgr.SetLockoutEnabledAsync(user, true);
+            await userMgr.SetLockoutEndDateAsync(user, DateTimeOffset.UtcNow.AddMinutes(-5));
+        }
+        else if (lockoutState == "active")
+        {
+            await userMgr.SetLockoutEnabledAsync(user, true);
+            await userMgr.SetLockoutEndDateAsync(user, DateTimeOffset.UtcNow.AddYears(100));
+        }
+
+        var device = new DeviceInfoDto { DeviceId = "dev-banned-or-rejected" };
+        var first = await service.RefreshTokenAsync(new RefreshTokenDto { RefreshToken = token }, device);
+
+        Assert.False(first.Succeeded);
+        Assert.Equal(HttpStatusCode.Forbidden, first.StatusCode);
+        Assert.Equal(expectedErrorCode, first.ErrorCode);
+        Assert.Null(first.Data);
+        Assert.NotNull(first.Meta);
+        Assert.Null((await db.Users.AsNoTracking().SingleAsync(u => u.Id == user.Id)).RefreshToken);
+        _blockedDevicesServiceMock.Verify(
+            d => d.RegisterDeviceAsync(user.Id, It.IsAny<DeviceInfoDto?>()),
+            Times.Never);
+
+        var second = await service.RefreshTokenAsync(new RefreshTokenDto { RefreshToken = token }, device);
+        Assert.False(second.Succeeded);
+        Assert.Equal(HttpStatusCode.BadRequest, second.StatusCode);
+        Assert.Equal(Cocorra.BLL.Base.ErrorCodes.InvalidRefreshToken, second.ErrorCode);
+    }
+
+    [Theory]
+    [InlineData(UserStatus.Pending)]
+    [InlineData(UserStatus.ReRecord)]
+    public async Task RefreshTokenAsync_UnlockedPendingOrReRecordUser_KeepsWorkingAndRotatesToken(UserStatus status)
+    {
+        var (service, userMgr, _, db) = CreateService();
+        var email = $"verifying-{status}-{Guid.NewGuid():N}@cocorra.com";
+        var originalToken = $"rt-{Guid.NewGuid():N}";
+        var user = new ApplicationUser
+        {
+            UserName = email,
+            Email = email,
+            EmailConfirmed = true,
+            Status = status,
+            RefreshToken = originalToken,
+            RefreshTokenExpiryTime = DateTime.UtcNow.AddDays(30)
+        };
+        Assert.True((await userMgr.CreateAsync(user, "Password123")).Succeeded);
+
+        var result = await service.RefreshTokenAsync(new RefreshTokenDto { RefreshToken = originalToken });
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(HttpStatusCode.OK, result.StatusCode);
+        Assert.NotNull(result.Data);
+        Assert.Equal(status.ToString(), result.Data!.UserStatus);
+        Assert.NotEqual(originalToken, result.Data.RefreshToken);
+        var jwt = new System.IdentityModel.Tokens.Jwt.JwtSecurityTokenHandler().ReadJwtToken(result.Data.Token);
+        Assert.Equal(status.ToString(), jwt.Claims.Single(c => c.Type == "VerificationStatus").Value);
+        Assert.Equal(result.Data.RefreshToken, (await db.Users.AsNoTracking().SingleAsync(u => u.Id == user.Id)).RefreshToken);
+    }
+
+    [Fact]
+    public async Task RefreshTokenAsync_LockedUserWithExpiredRefreshToken_ReturnsInvalidRefreshTokenWithoutMutatingUser()
+    {
+        var (service, userMgr, _, db) = CreateService();
+        var token = $"rt-expired-{Guid.NewGuid():N}";
+        var user = new ApplicationUser
+        {
+            UserName = "expired-locked@cocorra.com",
+            Email = "expired-locked@cocorra.com",
+            EmailConfirmed = true,
+            Status = UserStatus.Banned,
+            RefreshToken = token,
+            RefreshTokenExpiryTime = DateTime.UtcNow.AddMinutes(-1)
+        };
+        Assert.True((await userMgr.CreateAsync(user, "Password123")).Succeeded);
+        await userMgr.SetLockoutEnabledAsync(user, true);
+        await userMgr.SetLockoutEndDateAsync(user, DateTimeOffset.UtcNow.AddHours(24));
+
+        var result = await service.RefreshTokenAsync(new RefreshTokenDto { RefreshToken = token });
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(HttpStatusCode.BadRequest, result.StatusCode);
+        Assert.Equal(Cocorra.BLL.Base.ErrorCodes.InvalidRefreshToken, result.ErrorCode);
+        Assert.Null(result.Data);
+        Assert.Equal(token, (await db.Users.AsNoTracking().SingleAsync(u => u.Id == user.Id)).RefreshToken);
+    }
+
+    [Fact]
+    public async Task RefreshTokenAsync_TwoConcurrentCallsDuring24hSuspension_BothReturn403WithoutTokenAndPreserveRefreshToken()
+    {
+        var tempDbPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"cocorra-refresh-concurrent-{Guid.NewGuid():N}.db");
+        var connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = tempDbPath,
+            Pooling = false,
+            DefaultTimeout = 30
+        }.ToString();
+
+        ServiceProvider? provider = null;
+        try
+        {
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddDbContext<AppDbContext>(options => options.UseSqlite(connectionString));
+            services.AddIdentity<ApplicationUser, IdentityRole<Guid>>(options =>
+            {
+                options.User.RequireUniqueEmail = true;
+                options.Password.RequireDigit = false;
+                options.Password.RequiredLength = 6;
+                options.Password.RequireNonAlphanumeric = false;
+                options.Password.RequireUppercase = false;
+                options.Password.RequireLowercase = false;
+            })
+            .AddEntityFrameworkStores<AppDbContext>()
+            .AddDefaultTokenProviders();
+
+            provider = services.BuildServiceProvider();
+            using (var initScope = provider.CreateScope())
+            {
+                var initDb = initScope.ServiceProvider.GetRequiredService<AppDbContext>();
+                initDb.Database.EnsureCreated();
+                await initDb.Database.ExecuteSqlRawAsync("PRAGMA journal_mode=WAL;");
+            }
+
+            const string token = "concurrent-suspended-token";
+            var lockoutEnd = DateTimeOffset.UtcNow.AddHours(24);
+            Guid userId;
+            using (var seedScope = provider.CreateScope())
+            {
+                var userMgr = seedScope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+                var user = new ApplicationUser
+                {
+                    UserName = "concurrent-mute@cocorra.com",
+                    Email = "concurrent-mute@cocorra.com",
+                    EmailConfirmed = true,
+                    Status = UserStatus.Active,
+                    RefreshToken = token,
+                    RefreshTokenExpiryTime = DateTime.UtcNow.AddDays(30)
+                };
+                Assert.True((await userMgr.CreateAsync(user, "Password123")).Succeeded);
+                await userMgr.SetLockoutEnabledAsync(user, true);
+                await userMgr.SetLockoutEndDateAsync(user, lockoutEnd);
+                userId = user.Id;
+            }
+
+            var ready = 0;
+            var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            async Task<Cocorra.BLL.Base.Response<AuthModel>> RunRefreshAsync()
+            {
+                using var scope = provider.CreateScope();
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                var otpCodes = new OtpCodeService(db, Options.Create(new OtpOptions { HmacKey = TestOtpHmacKey }));
+                var authService = new AuthServices(
+                    scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>(),
+                    scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole<Guid>>>(),
+                    _configMock.Object,
+                    _uploadVoiceMock.Object,
+                    new InlineEmailQueue(_emailServiceMock.Object, otpCodes),
+                    _uploadImageMock.Object,
+                    db,
+                    _roomRepoMock.Object,
+                    _eventTrackerMock.Object,
+                    _blockedDevicesServiceMock.Object,
+                    _otpAttemptLimiter,
+                    otpCodes);
+
+                if (Interlocked.Increment(ref ready) == 2)
+                    gate.TrySetResult(true);
+                await gate.Task;
+                return await authService.RefreshTokenAsync(new RefreshTokenDto { RefreshToken = token });
+            }
+
+            var results = await Task.WhenAll(Task.Run(RunRefreshAsync), Task.Run(RunRefreshAsync));
+
+            Assert.All(results, r =>
+            {
+                Assert.False(r.Succeeded);
+                Assert.Equal(HttpStatusCode.Forbidden, r.StatusCode);
+                Assert.Equal(Cocorra.BLL.Base.ErrorCodes.AccountLocked, r.ErrorCode);
+                Assert.Null(r.Data);
+            });
+
+            using (var checkScope = provider.CreateScope())
+            {
+                var db = checkScope.ServiceProvider.GetRequiredService<AppDbContext>();
+                var persisted = await db.Users.AsNoTracking().SingleAsync(u => u.Id == userId);
+                Assert.Equal(token, persisted.RefreshToken);
+            }
+        }
+        finally
+        {
+            provider?.Dispose();
+            foreach (var path in new[] { tempDbPath, tempDbPath + "-wal", tempDbPath + "-shm" })
+            {
+                try { System.IO.File.Delete(path); }
+                catch (System.IO.IOException) { }
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("suspension")]
+    [InlineData("ban")]
+    [InlineData("other_refresh")]
+    public async Task RefreshTokenAsync_RacingConcurrentMutation_NeverReturnsUnsavedTokensOrRegistersDeviceAndKeepsWinnerToken(
+        string competingMutation)
+    {
+        var tempDbPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"cocorra-refresh-race-{Guid.NewGuid():N}.db");
+        var connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = tempDbPath,
+            Pooling = false,
+            DefaultTimeout = 30
+        }.ToString();
+
+        ServiceProvider? winnerProvider = null;
+        ServiceProvider? loserProvider = null;
+        try
+        {
+            ServiceProvider BuildProvider(Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor? interceptor = null)
+            {
+                var services = new ServiceCollection();
+                services.AddLogging();
+                services.AddDbContext<AppDbContext>(options =>
+                {
+                    options.UseSqlite(connectionString);
+                    if (interceptor != null)
+                        options.AddInterceptors(interceptor);
+                });
+                services.AddIdentity<ApplicationUser, IdentityRole<Guid>>(options =>
+                {
+                    options.User.RequireUniqueEmail = true;
+                    options.Password.RequireDigit = false;
+                    options.Password.RequiredLength = 6;
+                    options.Password.RequireNonAlphanumeric = false;
+                    options.Password.RequireUppercase = false;
+                    options.Password.RequireLowercase = false;
+                })
+                .AddEntityFrameworkStores<AppDbContext>()
+                .AddDefaultTokenProviders();
+                return services.BuildServiceProvider();
+            }
+
+            AuthServices CreateAuthForScope(IServiceScope scope, IBlockedDevicesService blockedDevices)
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                var otpCodes = new OtpCodeService(db, Options.Create(new OtpOptions { HmacKey = TestOtpHmacKey }));
+                return new AuthServices(
+                    scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>(),
+                    scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole<Guid>>>(),
+                    _configMock.Object,
+                    _uploadVoiceMock.Object,
+                    new InlineEmailQueue(_emailServiceMock.Object, otpCodes),
+                    _uploadImageMock.Object,
+                    db,
+                    _roomRepoMock.Object,
+                    _eventTrackerMock.Object,
+                    blockedDevices,
+                    _otpAttemptLimiter,
+                    otpCodes);
+            }
+
+            winnerProvider = BuildProvider();
+            using (var initScope = winnerProvider.CreateScope())
+            {
+                var initDb = initScope.ServiceProvider.GetRequiredService<AppDbContext>();
+                initDb.Database.EnsureCreated();
+                await initDb.Database.ExecuteSqlRawAsync("PRAGMA journal_mode=WAL;");
+            }
+
+            const string initialToken = "initial-refresh-token";
+            Guid userId;
+            using (var seedScope = winnerProvider.CreateScope())
+            {
+                var userMgr = seedScope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+                var user = new ApplicationUser
+                {
+                    UserName = "race@cocorra.com",
+                    Email = "race@cocorra.com",
+                    EmailConfirmed = true,
+                    Status = UserStatus.Active,
+                    RefreshToken = initialToken,
+                    RefreshTokenExpiryTime = DateTime.UtcNow.AddDays(30)
+                };
+                Assert.True((await userMgr.CreateAsync(user, "Password123")).Succeeded);
+                userId = user.Id;
+            }
+
+            var suspensionEnd = DateTimeOffset.UtcNow.AddHours(24);
+            string? winnerRefreshToken = null;
+            var winnerDeviceMock = new Mock<IBlockedDevicesService>();
+            var loserDeviceMock = new Mock<IBlockedDevicesService>();
+
+            var interceptor = new OneShotBeforeSaveInterceptor(async () =>
+            {
+                using var scope = winnerProvider.CreateScope();
+                var userMgr = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+                switch (competingMutation)
+                {
+                    case "suspension":
+                    {
+                        var target = (await userMgr.FindByIdAsync(userId.ToString()))!;
+                        target.LockoutEnabled = true;
+                        target.LockoutEnd = suspensionEnd;
+                        Assert.True((await userMgr.UpdateAsync(target)).Succeeded);
+                        break;
+                    }
+                    case "ban":
+                    {
+                        var target = (await userMgr.FindByIdAsync(userId.ToString()))!;
+                        target.Status = UserStatus.Banned;
+                        target.LockoutEnabled = true;
+                        target.LockoutEnd = DateTimeOffset.MaxValue;
+                        target.RefreshToken = null;
+                        Assert.True((await userMgr.UpdateAsync(target)).Succeeded);
+                        break;
+                    }
+                    case "other_refresh":
+                    {
+                        var winnerAuth = CreateAuthForScope(scope, winnerDeviceMock.Object);
+                        var winnerResponse = await winnerAuth.RefreshTokenAsync(
+                            new RefreshTokenDto { RefreshToken = initialToken },
+                            new DeviceInfoDto { DeviceId = "winner-dev" });
+                        Assert.True(winnerResponse.Succeeded);
+                        winnerRefreshToken = winnerResponse.Data!.RefreshToken;
+                        break;
+                    }
+                }
+            });
+
+            loserProvider = BuildProvider(interceptor);
+            Cocorra.BLL.Base.Response<AuthModel> loserResult;
+            using (var loserScope = loserProvider.CreateScope())
+            {
+                var loserAuth = CreateAuthForScope(loserScope, loserDeviceMock.Object);
+                loserResult = await loserAuth.RefreshTokenAsync(
+                    new RefreshTokenDto { RefreshToken = initialToken },
+                    new DeviceInfoDto { DeviceId = "loser-dev" });
+            }
+
+            Assert.False(loserResult.Succeeded);
+            Assert.Null(loserResult.Data);
+            loserDeviceMock.Verify(
+                d => d.RegisterDeviceAsync(It.IsAny<Guid>(), It.IsAny<DeviceInfoDto?>()),
+                Times.Never);
+
+            using (var verifyScope = winnerProvider.CreateScope())
+            {
+                var db = verifyScope.ServiceProvider.GetRequiredService<AppDbContext>();
+                var persisted = await db.Users.AsNoTracking().SingleAsync(u => u.Id == userId);
+
+                switch (competingMutation)
+                {
+                    case "suspension":
+                        Assert.Equal(HttpStatusCode.Forbidden, loserResult.StatusCode);
+                        Assert.Equal(Cocorra.BLL.Base.ErrorCodes.AccountLocked, loserResult.ErrorCode);
+                        Assert.Equal(initialToken, persisted.RefreshToken);
+
+                        var userMgr = verifyScope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+                        var locked = (await userMgr.FindByIdAsync(userId.ToString()))!;
+                        locked.LockoutEnd = DateTimeOffset.UtcNow.AddSeconds(-1);
+                        Assert.True((await userMgr.UpdateAsync(locked)).Succeeded);
+
+                        using (var resumeScope = winnerProvider.CreateScope())
+                        {
+                            var resumeAuth = CreateAuthForScope(resumeScope, new Mock<IBlockedDevicesService>().Object);
+                            var resumed = await resumeAuth.RefreshTokenAsync(new RefreshTokenDto { RefreshToken = initialToken });
+                            Assert.True(resumed.Succeeded);
+                            Assert.Equal(HttpStatusCode.OK, resumed.StatusCode);
+                            Assert.NotEqual(initialToken, resumed.Data!.RefreshToken);
+                        }
+                        break;
+
+                    case "ban":
+                        Assert.Equal(HttpStatusCode.Forbidden, loserResult.StatusCode);
+                        Assert.Equal(Cocorra.BLL.Base.ErrorCodes.AccountBanned, loserResult.ErrorCode);
+                        Assert.Equal(UserStatus.Banned, persisted.Status);
+                        Assert.Null(persisted.RefreshToken);
+                        break;
+
+                    case "other_refresh":
+                        Assert.Equal(HttpStatusCode.Conflict, loserResult.StatusCode);
+                        Assert.NotNull(winnerRefreshToken);
+                        Assert.Equal(winnerRefreshToken, persisted.RefreshToken);
+                        break;
+                }
+            }
+        }
+        finally
+        {
+            loserProvider?.Dispose();
+            winnerProvider?.Dispose();
+            foreach (var path in new[] { tempDbPath, tempDbPath + "-wal", tempDbPath + "-shm" })
+            {
+                try { System.IO.File.Delete(path); }
+                catch (System.IO.IOException) { }
+            }
+        }
+    }
+
+    private sealed class OneShotBeforeSaveInterceptor : Microsoft.EntityFrameworkCore.Diagnostics.SaveChangesInterceptor
+    {
+        private readonly Func<Task> _action;
+        private int _fired;
+
+        public OneShotBeforeSaveInterceptor(Func<Task> action) => _action = action;
+
+        public override async ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int>> SavingChangesAsync(
+            Microsoft.EntityFrameworkCore.Diagnostics.DbContextEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Exchange(ref _fired, 1) == 0)
+                await _action();
+
+            return result;
+        }
+    }
 }

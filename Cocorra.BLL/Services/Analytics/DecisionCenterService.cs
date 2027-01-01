@@ -26,8 +26,9 @@ namespace Cocorra.BLL.Services.Analytics
     /// to reverse than a delayed launch. Until the gate is met every signal reports Unknown and
     /// nothing is marked significant.
     ///
-    /// Reads exclusively from DailyPlatformMetrics, so it inherits whatever history the
-    /// aggregation service has accumulated and never re-derives a metric a second way.
+    /// DailyPlatformMetrics decides which weeks are measured and supplies every event count.
+    /// People are counted by <see cref="WeeklyDistinctPeople"/>, once per week each, by the same
+    /// rule Platform Health uses, so the two pages agree on the same week.
     /// </summary>
     public class DecisionCenterService : IDecisionCenterService
     {
@@ -58,33 +59,10 @@ namespace Cocorra.BLL.Services.Analytics
             using var scope = _serviceProvider.CreateScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
 
-            var today = CairoTime.DateOf(_timeProvider.GetUtcNow().UtcDateTime);
-
-            var daily = await db.DailyPlatformMetrics
-                .AsNoTracking()
-                .Where(m => m.Date <= today)
-                .OrderBy(m => m.Date)
-                .ToListAsync(cancellationToken);
-
-            var weeks = daily
-                .GroupBy(m => CairoTime.StartOfWeek(m.Date))
-                .OrderBy(g => g.Key)
-                .Select(g => new WeeklyRollup
-                {
-                    WeekStart = g.Key,
-                    DistinctJoiningUsers = g.Sum(m => m.DistinctJoiningUsers),
-                    DistinctSpeakingUsers = g.Sum(m => m.DistinctSpeakingUsers),
-                    DistinctActiveHosts = g.Sum(m => m.DistinctActiveHosts),
-                    RoomsGoneLive = g.Sum(m => m.RoomsGoneLive),
-                    NewRegistrations = g.Sum(m => m.NewRegistrations),
-                    VoiceSubmitted = g.Sum(m => m.VoiceVerificationsSubmitted),
-                    VoiceApproved = g.Sum(m => m.VoiceVerificationsApproved)
-                })
-                .ToList();
-
             // The current week is partial by definition; comparing a Tuesday against a full week
             // would report a collapse at the start of every week.
-            var completeWeeks = weeks.Where(w => w.WeekStart < CairoTime.StartOfWeek(today)).ToList();
+            var currentWeek = CairoTime.WeekOf(_timeProvider.GetUtcNow().UtcDateTime);
+            var completeWeeks = await LoadWeeksBeforeAsync(db, currentWeek, cancellationToken);
             var weeksOfHistory = completeWeeks.Count;
             var hasBaseline = weeksOfHistory >= RequiredBaselineWeeks;
 
@@ -96,7 +74,7 @@ namespace Cocorra.BLL.Services.Analytics
 
                 ("speaking_conversion", "Speaking Conversion", MetricRegistry.SpeakingConversion,
                     w => w.DistinctJoiningUsers > 0 ? (double)w.DistinctSpeakingUsers / w.DistinctJoiningUsers * 100 : null, true,
-                    "Whether listeners become participants, which drives stage format and capacity decisions."),
+                    "Whether the people who take part go on to speak, which drives stage format and capacity decisions."),
 
                 ("active_hosts", "Distinct Active Hosts", MetricRegistry.ActiveHosts,
                     w => w.DistinctActiveHosts, true,
@@ -132,6 +110,38 @@ namespace Cocorra.BLL.Services.Analytics
                       "before a change can be distinguished from ordinary variation. Values are shown, but no direction " +
                       "is asserted and nothing is flagged as significant."
             };
+        }
+
+        private static async Task<List<WeeklyRollup>> LoadWeeksBeforeAsync(
+            AppDbContext db,
+            DateOnly endWeek,
+            CancellationToken cancellationToken)
+        {
+            var daily = await db.DailyPlatformMetrics
+                .AsNoTracking()
+                .Where(m => m.Date < endWeek)
+                .OrderBy(m => m.Date)
+                .ToListAsync(cancellationToken);
+            if (daily.Count == 0)
+                return [];
+
+            var people = await WeeklyDistinctPeople.LoadAsync(
+                db, CairoTime.StartOfWeek(daily[0].Date), endWeek, cancellationToken);
+
+            return daily
+                .GroupBy(m => CairoTime.StartOfWeek(m.Date))
+                .OrderBy(g => g.Key)
+                .Select(g => new WeeklyRollup
+                {
+                    DistinctJoiningUsers = people.Guests(g.Key),
+                    DistinctSpeakingUsers = people.Speakers(g.Key),
+                    DistinctActiveHosts = people.Hosts(g.Key),
+                    RoomsGoneLive = g.Sum(m => m.RoomsGoneLive),
+                    NewRegistrations = g.Sum(m => m.NewRegistrations),
+                    VoiceSubmitted = g.Sum(m => m.VoiceVerificationsSubmitted),
+                    VoiceApproved = g.Sum(m => m.VoiceVerificationsApproved)
+                })
+                .ToList();
         }
 
         private static DecisionSignalDto BuildSignal(
@@ -219,7 +229,6 @@ namespace Cocorra.BLL.Services.Analytics
 
         private sealed class WeeklyRollup
         {
-            public DateOnly WeekStart { get; init; }
             public int DistinctJoiningUsers { get; init; }
             public int DistinctSpeakingUsers { get; init; }
             public int DistinctActiveHosts { get; init; }

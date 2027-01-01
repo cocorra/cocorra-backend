@@ -8,6 +8,7 @@ using Cocorra.BLL.Services.AuthServices;
 using Cocorra.BLL.Services.BlockedDevicesService;
 using Cocorra.BLL.Services.Email;
 using Cocorra.BLL.Services.EventTracking;
+using Cocorra.BLL.Services.LiveKit;
 using Cocorra.BLL.Services.OTPService;
 using Cocorra.BLL.Services.RealTimeNotifier;
 using Cocorra.BLL.Services.RoomService;
@@ -276,6 +277,7 @@ public sealed class AccountDeletionSqlServerTests : IClassFixture<AccountDeletio
                 userManager,
                 context,
                 new Mock<IRoomService>().Object,
+                new Mock<ILiveKitService>().Object,
                 new Mock<IUploadVoice>().Object,
                 new Mock<IUploadImage>().Object,
                 emailQueue,

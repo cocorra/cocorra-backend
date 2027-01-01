@@ -73,6 +73,11 @@ namespace Cocorra.DAL.Repository.AuditLogRepository
             return (totalCount, items);
         }
 
+        public Task<bool> ExistsForTargetAsync(Guid targetUserId, string action, string toState) =>
+            _context.AuditLogs
+                .AsNoTracking()
+                .AnyAsync(a => a.TargetUserId == targetUserId && a.Action == action && a.ToState == toState);
+
         public async Task<(int TotalCount, List<AuditLog> Items)> GetActorPagedAsync(ActorAuditLogFilter filter)
         {
             var logs = _context.AuditLogs

@@ -43,7 +43,10 @@ namespace Cocorra.Tests.Helpers
         public RecordingAuditLogService Audit { get; } = new();
         public Mock<IChatService> Chat { get; } = new();
 
-        public TextRoomTestHost(Action<IServiceCollection>? configure = null, string? sqlServer = null)
+        public TextRoomTestHost(
+            Action<IServiceCollection>? configure = null,
+            string? sqlServer = null,
+            Action<DbContextOptionsBuilder>? configureDb = null)
         {
             var connectionString = new SqliteConnectionStringBuilder
             {
@@ -56,9 +59,17 @@ namespace Cocorra.Tests.Helpers
             services.AddLogging();
             services.AddMemoryCache();
             if (sqlServer == null)
-                services.AddDbContext<AppDbContext>(o => o.UseSqlite(connectionString));
+                services.AddDbContext<AppDbContext>(o =>
+                {
+                    o.UseSqlite(connectionString);
+                    configureDb?.Invoke(o);
+                });
             else
-                services.AddDbContext<AppDbContext>(o => o.UseSqlServer(sqlServer));
+                services.AddDbContext<AppDbContext>(o =>
+                {
+                    o.UseSqlServer(sqlServer);
+                    configureDb?.Invoke(o);
+                });
             services.AddIdentityCore<ApplicationUser>()
                 .AddRoles<IdentityRole<Guid>>()
                 .AddEntityFrameworkStores<AppDbContext>();
@@ -177,6 +188,9 @@ namespace Cocorra.Tests.Helpers
             return Task.CompletedTask;
         }
 
+        public Task<bool> HasBeenWarnedAsync(Guid userId) =>
+            throw new NotSupportedException("Warnings are not part of the text-room test surface.");
+
         public Task<Response<IEnumerable<AuditLogDto>>> GetAuditLogsAsync(AuditLogQueryDto query) =>
             throw new NotSupportedException("Audit reads are not part of the text-room test surface.");
     }
@@ -197,7 +211,9 @@ namespace Cocorra.Tests.Helpers
             return Task.CompletedTask;
         }
 
-        public Task MessageReceivedAsync(TextRoomMessageDto message) => Record(nameof(MessageReceivedAsync), message);
+        public Task MessageReceivedAsync(
+            TextRoomMessageDto message, IReadOnlyList<string>? excludedConnectionIds = null) =>
+            Record(nameof(MessageReceivedAsync), message, excludedConnectionIds ?? Array.Empty<string>());
         public Task MessageDeletedAsync(Guid roomId, long messageId) => Record(nameof(MessageDeletedAsync), roomId, messageId);
         public Task ConfigUpdatedAsync(TextRoomClientConfigDto config) => Record(nameof(ConfigUpdatedAsync), config);
         public Task PresenceChangedAsync(Guid roomId, int onlineCount, int totalParticipants, bool visibleToUsers) =>

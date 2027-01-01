@@ -413,7 +413,7 @@ public class PreferredLanguageTests : IDisposable
         var options = CreateApiJsonOptions();
         var expectedDataProps = new HashSet<string>
         {
-            "id", "firstName", "lastName", "email", "profilePicturePath", "bio", "age", "mbti", "preferredLanguage"
+            "id", "firstName", "lastName", "email", "profilePicturePath", "bio", "age", "birthDate", "mbti", "preferredLanguage"
         };
 
         using var scope = _services.CreateScope();

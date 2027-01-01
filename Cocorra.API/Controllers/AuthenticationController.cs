@@ -37,7 +37,7 @@ namespace Cocorra.API.Controllers
         {
             if (!ModelState.IsValid) return BadRequest(ModelState);
 
-            var result = await _authServices.RegisterAsync(dto);
+            var result = await _authServices.RegisterAsync(dto, Request.GetDeviceInfo());
             if (!result.Succeeded) return StatusCode((int)result.StatusCode, result);
 
             return Ok(result);

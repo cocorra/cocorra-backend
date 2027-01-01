@@ -51,13 +51,18 @@ namespace Cocorra.BLL.Services.Analytics
                 {
                     MetricKey = WeeklyParticipatingUsers,
                     Name = "Weekly Participating Users (WPU)",
-                    BusinessPurpose = "North Star metric: measures active community engagement in voice rooms.",
-                    TechnicalDefinition = "Distinct non-host users with at least one room_joined event in a rolling 7-day window.",
-                    Formula = "COUNT(DISTINCT UserId) WHERE EventType = 'room_joined' AND UserId != Room.HostId AND OccurredAtUtc >= now - 7d",
+                    BusinessPurpose = "North Star metric: how many different people took part in voice rooms, by listening or speaking.",
+                    TechnicalDefinition = "Distinct users who entered at least one voice room as a guest in the window: the last 7 days on Platform Health, a Saturday-to-Friday Cairo week in the Decision Center. Someone who comes on several days counts once.",
+                    Formula = "COUNT(DISTINCT RoomParticipants.UserId) WHERE JoinedAt in window AND UserId != Room.HostId AND Status NOT IN (PendingApproval, Rejected)",
                     TrustLevel = MetricTrustLevel.Verified,
-                    Exclusions = { "Room Host joining own room", "Anonymous non-authenticated joins" },
-                    Limitations = { "Bounded by 180-day raw event retention unless aggregated into read models" },
-                    ValidationMethod = "Reconciles against DailyRoomMetrics and live room participant count."
+                    Exclusions = { "Room Host joining own room", "Requests to enter a private room that are waiting or were declined", "Text rooms" },
+                    Limitations =
+                    {
+                        "A request the host never answered is stored as an ordinary exit when the room ends, so it is counted from then on",
+                        "A person is dated by her first entry into each room, so coming back to the same room in a later window does not count her again",
+                        "Distinct counts cannot be added up: the daily figures in DailyPlatformMetrics sum to more than this one whenever somebody comes on two days"
+                    },
+                    ValidationMethod = "Platform Health and the Decision Center must return the same figure for the same Cairo week."
                 }
             },
             {
@@ -65,12 +70,16 @@ namespace Cocorra.BLL.Services.Analytics
                 {
                     MetricKey = SpeakingConversion,
                     Name = "Speaking Conversion Rate",
-                    BusinessPurpose = "Measures the share of listeners who take the mic on stage.",
-                    TechnicalDefinition = "Distinct non-host users with a mic_activated event / distinct non-host joiners in the period.",
+                    BusinessPurpose = "Measures the share of the people who took part who went on to speak. Listeners and speakers together are the whole, so this is not a share of listeners alone.",
+                    TechnicalDefinition = "Distinct non-host users who opened the mic / distinct non-host users who entered a room, over the same period.",
                     Formula = "COUNT(DISTINCT NonHostMicActivators) / COUNT(DISTINCT NonHostJoiners) * 100",
                     TrustLevel = MetricTrustLevel.Verified,
                     Exclusions = { "Room Host (excluded from numerator and denominator)" },
-                    Limitations = { "Derived from mic_activated, which fires only on an unmuted transition, so a participant who never mutes is counted once" },
+                    Limitations =
+                    {
+                        "Participation and the stage funnel read mic_activated events, which are purged after 180 days",
+                        "Platform Health and the Decision Center read RoomParticipants.TotalSpokenSeconds > 0 instead, which reaches back to the first room; the two sources can differ slightly for the same period"
+                    },
                     ValidationMethod = "Assert no UserId appears in both speaker and passive sets simultaneously."
                 }
             },
@@ -101,7 +110,7 @@ namespace Cocorra.BLL.Services.Analytics
                     Limitations =
                     {
                         "Counts hosts who created a room, not hosts who ran a good one: a created-and-abandoned room counts the same as a full session",
-                        "On /Analytics/Platform/Health the multi-day figure is the MAX of the daily distinct counts, which is a LOWER BOUND on the window's true distinct host count: summing daily distincts would double-count a host active on two days",
+                        "On /Analytics/Platform/Health the multi-day figure is the MAX of the daily distinct counts, which is a LOWER BOUND on the window's true distinct host count: summing daily distincts would double-count a host active on two days. /Analytics/Decisions counts each host once per Cairo week, so its figure can be higher",
                         "Derived from Rooms, which is relational and never purged, so this reaches back to the platform's first day"
                     },
                     ValidationMethod = "Distinct host count reconciles against DailyHostMetrics and against Rooms grouped by HostId for the same period."

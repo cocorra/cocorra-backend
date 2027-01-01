@@ -93,7 +93,7 @@ namespace Cocorra.DAL.Repository.BlockedDevicesRepository
                 _context.Entry(row).State = EntityState.Detached;
 
                 var winner = await GetByUserAndDeviceIdAsync(userId, device.DeviceId);
-                if (winner == null) return false;
+                if (winner == null) throw;
 
                 Touch(winner, device);
                 await _context.SaveChangesAsync();

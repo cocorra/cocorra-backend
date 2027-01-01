@@ -23,6 +23,7 @@ namespace Cocorra.BLL.Services.TextRooms
         private readonly ITextRoomPresenceTracker _presence;
         private readonly ITextRoomBroadcaster _broadcaster;
         private readonly ITextRoomSettingsProvider _settingsProvider;
+        private readonly TextRoomFamilyLockProvider _familyLocks;
         private readonly TimeProvider _time;
 
         public TextRoomMaintenance(
@@ -30,12 +31,14 @@ namespace Cocorra.BLL.Services.TextRooms
             ITextRoomPresenceTracker presence,
             ITextRoomBroadcaster broadcaster,
             ITextRoomSettingsProvider settingsProvider,
+            TextRoomFamilyLockProvider familyLocks,
             TimeProvider time)
         {
             _db = db;
             _presence = presence;
             _broadcaster = broadcaster;
             _settingsProvider = settingsProvider;
+            _familyLocks = familyLocks;
             _time = time;
         }
 
@@ -56,29 +59,58 @@ namespace Cocorra.BLL.Services.TextRooms
             var closedRoomIds = new List<Guid>();
             var spawnedCount = 0;
 
-            foreach (var schedule in dueSchedules)
+            var closingScheduleIds = dueSchedules
+                .Where(s => s.ClosePreviousOnSpawn
+                    && s.TopicPool is { Count: > 0 }
+                    && IsWithinDailyWindow(currentMinuteOfDay, s.WindowStartMinuteOfDay, s.WindowEndMinuteOfDay))
+                .Select(s => s.Id)
+                .ToList();
+
+            var closingPrimaryIds = closingScheduleIds.Count == 0
+                ? new List<Guid>()
+                : await _db.TextRooms
+                    .AsNoTracking()
+                    .Where(r => r.ScheduleId.HasValue
+                        && closingScheduleIds.Contains(r.ScheduleId.Value)
+                        && r.Status != TextRoomStatus.Closed)
+                    .Select(r => r.ParentRoomId ?? r.Id)
+                    .Distinct()
+                    .ToListAsync(ct);
+
+            var heldGates = await _familyLocks.AcquireFamiliesAsync(closingPrimaryIds, ct);
+            try
             {
-                schedule.NextSpawnAt = AdvanceByWholeSteps(schedule.NextSpawnAt, schedule.SpawnEveryMinutes, now);
-                schedule.UpdatedAt = now;
+                foreach (var schedule in dueSchedules)
+                {
+                    schedule.NextSpawnAt = AdvanceByWholeSteps(schedule.NextSpawnAt, schedule.SpawnEveryMinutes, now);
+                    schedule.UpdatedAt = now;
 
-                if (schedule.TopicPool is null || schedule.TopicPool.Count == 0)
-                    continue;
+                    if (schedule.TopicPool is null || schedule.TopicPool.Count == 0)
+                        continue;
 
-                if (!IsWithinDailyWindow(currentMinuteOfDay, schedule.WindowStartMinuteOfDay, schedule.WindowEndMinuteOfDay))
-                    continue;
+                    if (!IsWithinDailyWindow(currentMinuteOfDay, schedule.WindowStartMinuteOfDay, schedule.WindowEndMinuteOfDay))
+                        continue;
 
-                if (schedule.ClosePreviousOnSpawn)
-                    closedRoomIds.AddRange(await CloseSchedulePreviousRoomsAsync(schedule.Id, now, ct));
+                    if (schedule.ClosePreviousOnSpawn)
+                        closedRoomIds.AddRange(await CloseSchedulePreviousRoomsAsync(schedule.Id, now, ct));
 
-                _db.TextRooms.Add(BuildScheduledRoom(schedule, now));
-                schedule.LastSpawnAt = now;
-                spawnedCount++;
+                    _db.TextRooms.Add(BuildScheduledRoom(schedule, now));
+                    schedule.LastSpawnAt = now;
+                    spawnedCount++;
+                }
+
+                await _db.SaveChangesAsync(ct);
             }
-
-            await _db.SaveChangesAsync(ct);
+            finally
+            {
+                TextRoomFamilyLockProvider.ReleaseGates(heldGates);
+            }
 
             foreach (var closedRoomId in closedRoomIds)
                 await _broadcaster.RoomClosedAsync(closedRoomId, ReplacedCloseReason);
+
+            foreach (var closedRoomId in closedRoomIds)
+                _presence.RemoveRoom(closedRoomId);
 
             if (spawnedCount > 0 || closedRoomIds.Count > 0)
                 await _broadcaster.RoomListChangedAsync();
@@ -90,26 +122,65 @@ namespace Cocorra.BLL.Services.TextRooms
         {
             var now = _time.GetUtcNow().UtcDateTime;
 
-            var dueToOpen = await _db.TextRooms
+            var openIds = await _db.TextRooms
+                .AsNoTracking()
                 .Where(r => r.Status == TextRoomStatus.Scheduled && r.OpensAt <= now)
                 .OrderBy(r => r.OpensAt)
+                .Select(r => r.Id)
                 .Take(MaintenanceBatchLimit)
                 .ToListAsync(ct);
 
-            var dueToClose = await _db.TextRooms
+            var closeCandidates = await _db.TextRooms
+                .AsNoTracking()
                 .Where(r => r.Status == TextRoomStatus.Active && r.ClosesAt != null && r.ClosesAt <= now)
                 .OrderBy(r => r.ClosesAt)
+                .Select(r => new { r.Id, PrimaryId = r.ParentRoomId ?? r.Id })
                 .Take(MaintenanceBatchLimit)
                 .ToListAsync(ct);
 
-            if (dueToOpen.Count == 0 && dueToClose.Count == 0)
+            if (openIds.Count == 0 && closeCandidates.Count == 0)
                 return 0;
 
-            var expiredRoomIds = ApplyLifecycleTransitions(dueToOpen, dueToClose, now);
-            await _db.SaveChangesAsync(ct);
+            var closeIds = closeCandidates.Select(c => c.Id).ToList();
+            var heldGates = await _familyLocks.AcquireFamiliesAsync(closeCandidates.Select(c => c.PrimaryId), ct);
+            List<TextRoom> dueToOpen;
+            List<TextRoom> dueToClose;
+            List<Guid> expiredRoomIds;
+            try
+            {
+                dueToOpen = openIds.Count == 0
+                    ? new List<TextRoom>()
+                    : await _db.TextRooms
+                        .Where(r => openIds.Contains(r.Id) && r.Status == TextRoomStatus.Scheduled && r.OpensAt <= now)
+                        .OrderBy(r => r.OpensAt)
+                        .ToListAsync(ct);
+
+                dueToClose = closeIds.Count == 0
+                    ? new List<TextRoom>()
+                    : await _db.TextRooms
+                        .Where(r => closeIds.Contains(r.Id)
+                            && r.Status == TextRoomStatus.Active
+                            && r.ClosesAt != null
+                            && r.ClosesAt <= now)
+                        .OrderBy(r => r.ClosesAt)
+                        .ToListAsync(ct);
+
+                if (dueToOpen.Count == 0 && dueToClose.Count == 0)
+                    return 0;
+
+                expiredRoomIds = ApplyLifecycleTransitions(dueToOpen, dueToClose, now);
+                await _db.SaveChangesAsync(ct);
+            }
+            finally
+            {
+                TextRoomFamilyLockProvider.ReleaseGates(heldGates);
+            }
 
             foreach (var closedRoomId in expiredRoomIds)
                 await _broadcaster.RoomClosedAsync(closedRoomId, ExpiredCloseReason);
+
+            foreach (var closedRoomId in expiredRoomIds)
+                _presence.RemoveRoom(closedRoomId);
 
             await _broadcaster.RoomListChangedAsync();
             return dueToOpen.Count + dueToClose.Count;

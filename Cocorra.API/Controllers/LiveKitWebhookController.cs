@@ -2,12 +2,14 @@ using System.Text;
 using Cocorra.BLL.Services.EventTracking;
 using Cocorra.BLL.Services.LiveKit;
 using Cocorra.DAL.AppMetaData;
+using Cocorra.DAL.Data;
 using Cocorra.DAL.Enums;
 using Cocorra.DAL.Models;
 using Cocorra.DAL.Repository.RoomRepository;
 using Livekit.Server.Sdk.Dotnet;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
 namespace Cocorra.API.Controllers
@@ -39,6 +41,8 @@ namespace Cocorra.API.Controllers
         private readonly IEventTracker _eventTracker;
         private readonly IRoomRepository _roomRepo;
         private readonly ILiveKitService _liveKitService;
+        private readonly AppDbContext _dbContext;
+        private readonly TimeProvider _timeProvider;
         private readonly WebhookReceiver _receiver;
         private readonly ILogger<LiveKitWebhookController> _logger;
 
@@ -47,12 +51,16 @@ namespace Cocorra.API.Controllers
             IRoomRepository roomRepo,
             ILiveKitService liveKitService,
             IOptions<LiveKitSettings> settings,
-            ILogger<LiveKitWebhookController> logger)
+            ILogger<LiveKitWebhookController> logger,
+            AppDbContext dbContext,
+            TimeProvider? timeProvider = null)
         {
             _eventTracker = eventTracker;
             _roomRepo = roomRepo;
             _liveKitService = liveKitService;
             _logger = logger;
+            _dbContext = dbContext;
+            _timeProvider = timeProvider ?? TimeProvider.System;
 
             var value = settings.Value;
             _receiver = new WebhookReceiver(value.ApiKey, value.ApiSecret);
@@ -146,7 +154,7 @@ namespace Cocorra.API.Controllers
                     : room.Status != RoomStatus.Live ? $"room_{room.Status}".ToLowerInvariant()
                     : participant is null ? "not_a_participant"
                     : participant.Status != ParticipantStatus.Active ? $"participant_{participant.Status}".ToLowerInvariant()
-                    : null;
+                    : await GetAccountEvictionReasonAsync(userId);
 
                 if (reason is null)
                 {
@@ -167,6 +175,36 @@ namespace Cocorra.API.Controllers
                     "They remain connected until their token expires.",
                     userId, roomId);
             }
+        }
+
+        private async Task<string?> GetAccountEvictionReasonAsync(Guid userId)
+        {
+            var account = await _dbContext.Users
+                .AsNoTracking()
+                .Where(u => u.Id == userId)
+                .Select(u => new { u.Status, u.LockoutEnabled, u.LockoutEnd })
+                .SingleOrDefaultAsync();
+
+            if (account is null)
+                return "user_not_found";
+
+            if (account.Status == UserStatus.Banned)
+                return "user_banned";
+
+            if (account.Status == UserStatus.Rejected)
+                return "user_rejected";
+
+            if (account.Status == UserStatus.Deleted)
+                return "user_deleted";
+
+            if (account.LockoutEnabled
+                && account.LockoutEnd.HasValue
+                && account.LockoutEnd.Value > _timeProvider.GetUtcNow())
+            {
+                return "user_locked_out";
+            }
+
+            return null;
         }
     }
 }

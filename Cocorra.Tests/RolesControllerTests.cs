@@ -1,4 +1,6 @@
+using System.Net;
 using System.Security.Claims;
+using System.Text.Json;
 using Cocorra.API.Controllers;
 using Cocorra.API.Hubs;
 using Cocorra.BLL.Base;
@@ -125,6 +127,80 @@ public class RolesControllerTests
         Assert.IsType<BadRequestObjectResult>(result);
         _rolesServiceMock.Verify(s => s.ManageUserRolesAsync(It.IsAny<ManageUserRolesDto>(), It.IsAny<Guid>()), Times.Never);
         _revokerMock.Verify(r => r.RevokeAsync(It.IsAny<Guid>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task ManageUserRoles_StaleConflict_Returns409ConflictWithoutRevoking()
+    {
+        var dto = new ManageUserRolesDto
+        {
+            UserId = Guid.NewGuid(),
+            Roles = new List<string> { "User", "RecordReviewer" },
+            ExpectedRoles = new List<string> { "User" }
+        };
+        var serviceResponse = new Response<string>
+        {
+            Succeeded = false,
+            StatusCode = HttpStatusCode.Conflict,
+            ErrorCode = ErrorCodes.Conflict,
+            Message = "The user's roles have changed since they were loaded. Reload and try again."
+        };
+
+        _rolesServiceMock.Setup(s => s.ManageUserRolesAsync(dto, It.IsAny<Guid>())).ReturnsAsync(serviceResponse);
+
+        var controller = CreateController();
+        var result = await controller.ManageUserRoles(dto);
+
+        var conflict = Assert.IsType<ConflictObjectResult>(result);
+        Assert.Equal(409, conflict.StatusCode);
+        Assert.Equal(serviceResponse, conflict.Value);
+        _revokerMock.Verify(r => r.RevokeAsync(It.IsAny<Guid>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task ManageUserRoles_OtherFailureStatusCode_PropagatesStatusWithoutRevoking()
+    {
+        var dto = new ManageUserRolesDto { UserId = Guid.NewGuid(), Roles = new List<string> { "Moderator" } };
+        var serviceResponse = new Response<string>
+        {
+            Succeeded = false,
+            StatusCode = HttpStatusCode.Forbidden,
+            ErrorCode = ErrorCodes.Forbidden,
+            Message = "Forbidden"
+        };
+
+        _rolesServiceMock.Setup(s => s.ManageUserRolesAsync(dto, It.IsAny<Guid>())).ReturnsAsync(serviceResponse);
+
+        var controller = CreateController();
+        var result = await controller.ManageUserRoles(dto);
+
+        var obj = Assert.IsType<ObjectResult>(result);
+        Assert.Equal(403, obj.StatusCode);
+        Assert.Same(serviceResponse, obj.Value);
+        _revokerMock.Verify(r => r.RevokeAsync(It.IsAny<Guid>()), Times.Never);
+    }
+
+    [Fact]
+    public void ManageUserRolesDto_JsonDeserialization_PreservesOptionalExpectedRolesForWebCompatibility()
+    {
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        var userId = Guid.NewGuid();
+
+        var legacyWebPayload = $"{{\"userId\":\"{userId}\",\"roles\":[\"Moderator\"]}}";
+        var legacyDto = JsonSerializer.Deserialize<ManageUserRolesDto>(legacyWebPayload, options)!;
+        Assert.Equal(userId, legacyDto.UserId);
+        Assert.Equal(new[] { "Moderator" }, legacyDto.Roles);
+        Assert.Null(legacyDto.ExpectedRoles);
+
+        var versionedPayload = $"{{\"userId\":\"{userId}\",\"roles\":[\"User\",\"RecordReviewer\"],\"expectedRoles\":[\"User\"]}}";
+        var versionedDto = JsonSerializer.Deserialize<ManageUserRolesDto>(versionedPayload, options)!;
+        Assert.Equal(new[] { "User", "RecordReviewer" }, versionedDto.Roles);
+        Assert.Equal(new[] { "User" }, versionedDto.ExpectedRoles);
+
+        var emptyExpectedPayload = $"{{\"userId\":\"{userId}\",\"roles\":[\"User\"],\"expectedRoles\":[]}}";
+        var emptyExpectedDto = JsonSerializer.Deserialize<ManageUserRolesDto>(emptyExpectedPayload, options)!;
+        Assert.NotNull(emptyExpectedDto.ExpectedRoles);
+        Assert.Empty(emptyExpectedDto.ExpectedRoles);
     }
 
     [Fact]

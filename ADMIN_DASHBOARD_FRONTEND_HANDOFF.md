@@ -315,7 +315,7 @@ Auth: **`Admin` only**.
 }
 ```
 
-> **Breaking change.** This endpoint used to *require* `deviceId` (plus `deviceName`/`deviceModel`/`deviceType`/`deviceOs`). Those fields are gone. Sending them anyway is harmless — unknown JSON properties are ignored — but remove them, because the only device id a dashboard could ever produce was the **admin's own**, and `DeviceBlockingMiddleware` would then 403 that admin out of the entire API on their next request. The devices to block are now resolved server-side from the device registry written when the offender themselves logged in.
+> **Breaking change.** This endpoint used to *require* `deviceId` (plus `deviceName`/`deviceModel`/`deviceType`/`deviceOs`). Those fields are gone. Sending them anyway is harmless — unknown JSON properties are ignored — but remove them, because the only device id a dashboard could ever produce was the **admin's own**, and `DeviceBlockingMiddleware` would then 403 that admin out of the entire API on their next request. The devices to block are now resolved server-side from the device registry written when the offender themselves registered or logged in.
 
 **Response (`Response<BlockDeviceAndEmailResultDto>`):**
 ```json
@@ -335,7 +335,7 @@ Auth: **`Admin` only**.
 Sets user → Banned, locks out, invalidates the refresh token, clears the FCM token, blocks every device in the registry for that user, and force-disconnects their live SignalR connections (`ForceDisconnect`, same as `ChangeStatus`).
 
 **Angular handling directives:**
-- Drive the toast off `data.devicesBlocked`, not off `succeeded` alone. **`devicesBlocked: 0` is a legitimate success** — it means that user only ever signed in from a client build that doesn't send `X-Device-Id`, so there was no device to block. The account ban still applied. Surface it as *"Account banned. No devices were on record."* rather than implying devices were blocked.
+- Drive the toast off `data.devicesBlocked`, not off `succeeded` alone. **`devicesBlocked: 0` is a legitimate success** — it means that user only ever registered or signed in from a client build that doesn't send `X-Device-Id`, so there was no device to block. The account ban still applied. Surface it as *"Account banned. No devices were on record."* rather than implying devices were blocked.
 - **Errors:** self-block → `400`; user not found → `404`; malformed/missing email → `400` with the ASP.NET `ModelState` shape.
 - Patch the row's `status` to `Banned` in the grid store on success.
 
@@ -350,6 +350,7 @@ Sends a multicast push notification to all Firebase-registered devices in batche
 {
   "title": "New feature available! 🚀",
   "body": "Check out our updated live rooms experience.",
+  "kind": "Good",
   "data": {
     "type": "system_broadcast",
     "route": "/rooms"
@@ -361,9 +362,27 @@ Sends a multicast push notification to all Firebase-registered devices in batche
 
 - `title` — required string (max 100 chars).
 - `body` (or `message`) — required string (max 500 chars).
-- `data` — optional dictionary of string key-values sent to client handlers.
+- `kind` — optional, what the message is about (table below). Without it the message has the general look.
+  Any other value is refused with 400 and nothing is sent.
+- `data` — optional dictionary of string key-values sent to client handlers. A `kind` in here is ignored.
 - `targetStatus` — optional string enum (`"Active" | "Pending" | "ReRecord"`). When omitted (`null`), broadcasts to all non-banned, non-rejected users.
 - `saveInAppNotification` — boolean (default `true`). Creates in-app `Notification` rows so users see the announcement in their in-app notification center.
+
+**Kinds (`BroadcastKind`):**
+
+| `kind` | For | Picture |
+|---|---|---|
+| `Room` | New or open rooms | `Push/room.jpg` |
+| `Good` | Good news | `Push/good.jpg` |
+| `Remind` | "We miss you" | `Push/remind.jpg` |
+| `Update` | A new version of the app | `Push/update.jpg` |
+| `Urgent` | The app will be unavailable, or anything that cannot wait | `Push/urgent.jpg` |
+
+- Android shows the picture next to the text, also while the app is closed. The phone loads it from
+  `{AppSettings:BaseUrl}/Push/`, so this address must be public and start with `https://`; otherwise the push
+  is sent without a picture.
+- The push carries the kind as `kind` in its data, and `GET` of the notification list returns it as `kind`
+  (`null` for every other notification). `type` stays `System`, so older app versions show the message as before.
 
 **Response (`Response<BroadcastNotificationResultDto>`):**
 ```json

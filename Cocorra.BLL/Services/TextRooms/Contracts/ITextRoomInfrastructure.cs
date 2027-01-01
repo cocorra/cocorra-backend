@@ -13,8 +13,8 @@ namespace Cocorra.BLL.Services.TextRooms
     /// </summary>
     public interface ITextRoomPresenceTracker
     {
-        /// <summary>True when the user was not online in the room before this connection.</summary>
-        bool AddConnection(Guid roomId, Guid userId, string connectionId);
+        /// <summary>Reports whether the user came online and whether this connection was newly registered.</summary>
+        TextRoomPresenceAddition AddConnection(Guid roomId, Guid userId, string connectionId, bool isStaff = false);
 
         /// <summary>Every room the connection was in, with whether the user went offline there.</summary>
         IReadOnlyList<TextRoomPresenceChange> RemoveConnection(string connectionId);
@@ -25,15 +25,34 @@ namespace Cocorra.BLL.Services.TextRooms
         /// <summary>Removes all of the user's connections from the room; returns the connection ids removed.</summary>
         IReadOnlyList<string> RemoveUser(Guid roomId, Guid userId);
 
+        /// <summary>Removes all connections of all users from the room; returns the connection ids removed.</summary>
+        IReadOnlyList<string> RemoveRoom(Guid roomId);
+
         int GetOnlineCount(Guid roomId);
 
         bool IsOnline(Guid roomId, Guid userId);
+
+        /// <summary>Snapshot of every online member in the room and their connections.</summary>
+        IReadOnlyList<TextRoomOnlineMember> GetRoomMembers(Guid roomId);
+
+        /// <summary>Non-staff connections of the specified users currently online in the room, excluding <paramref name="excludedUserId"/>.</summary>
+        IReadOnlyList<string> GetNonStaffConnectionsForUsers(
+            Guid roomId, IReadOnlyCollection<Guid> userIds, Guid excludedUserId);
+
+        /// <summary>Every non-staff connection currently online in the room except those of <paramref name="excludedUserId"/>.</summary>
+        IReadOnlyList<string> GetNonStaffConnectionsExceptUser(Guid roomId, Guid excludedUserId);
 
         /// <summary>Distinct users online in any room.</summary>
         int GetGlobalOnlineUserCount();
     }
 
+    public readonly record struct TextRoomPresenceAddition(bool UserWentOnline, bool ConnectionAdded);
+
     public sealed record TextRoomPresenceChange(Guid RoomId, Guid UserId, bool UserWentOffline);
+
+    public sealed record TextRoomConnection(string ConnectionId, bool IsStaff);
+
+    public sealed record TextRoomOnlineMember(Guid UserId, IReadOnlyList<TextRoomConnection> Connections);
 
     /// <summary>
     /// Real-time fan-out, implemented over SignalR in the API layer. Hub groups:
@@ -42,7 +61,7 @@ namespace Cocorra.BLL.Services.TextRooms
     /// </summary>
     public interface ITextRoomBroadcaster
     {
-        Task MessageReceivedAsync(TextRoomMessageDto message);
+        Task MessageReceivedAsync(TextRoomMessageDto message, IReadOnlyList<string>? excludedConnectionIds = null);
         Task MessageDeletedAsync(Guid roomId, long messageId);
         /// <summary>Sends the user-audience config (counts already nulled when hidden).</summary>
         Task ConfigUpdatedAsync(TextRoomClientConfigDto config);

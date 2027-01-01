@@ -10,7 +10,7 @@ using Microsoft.Extensions.Options;
 namespace Cocorra.BLL.Services.RoomService
 {
     /// <summary>
-    /// Closes rooms whose host dropped and never came back.
+    /// Closes rooms whose host dropped and never came back, or never entered at all.
     ///
     /// <para>
     /// A dropped host connection used to end the room immediately, from inside

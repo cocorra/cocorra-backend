@@ -615,12 +615,17 @@ public class ErrorCodeContractTests : IDisposable
     }
 
     [Theory]
-    [InlineData(UserStatus.Banned, ErrorCodes.AccountBanned)]
-    [InlineData(UserStatus.Rejected, ErrorCodes.AccountRejected)]
-    [InlineData(UserStatus.Active, ErrorCodes.AccountLocked)]
-    public async Task RefreshTokenAsync_InvalidAndLockedOutStates_ReturnExpectedCodesAndRevokeOnLockout(
-        UserStatus lockedStatus,
-        string expectedLockoutCode)
+    [InlineData(UserStatus.Banned, true, ErrorCodes.AccountBanned, true)]
+    [InlineData(UserStatus.Banned, false, ErrorCodes.AccountBanned, true)]
+    [InlineData(UserStatus.Rejected, false, ErrorCodes.AccountRejected, true)]
+    [InlineData(UserStatus.Active, true, ErrorCodes.AccountLocked, false)]
+    [InlineData(UserStatus.Pending, true, ErrorCodes.AccountLocked, false)]
+    [InlineData(UserStatus.ReRecord, true, ErrorCodes.AccountLocked, false)]
+    public async Task RefreshTokenAsync_InvalidAndLockedOutStates_ReturnExpectedCodesAndRevokeOnlyBannedOrRejected(
+        UserStatus status,
+        bool withActiveLockout,
+        string expectedErrorCode,
+        bool expectedTokenRevoked)
     {
         var (scope, service, um, _, db) = CreateAuthHarness();
         using (scope)
@@ -636,20 +641,27 @@ public class ErrorCodeContractTests : IDisposable
                 UserName = email,
                 Email = email,
                 EmailConfirmed = true,
-                Status = lockedStatus,
+                Status = status,
                 RefreshToken = token,
                 RefreshTokenExpiryTime = DateTime.UtcNow.AddDays(5)
             };
             Assert.True((await um.CreateAsync(user, "Password1")).Succeeded);
-            await um.SetLockoutEnabledAsync(user, true);
-            await um.SetLockoutEndDateAsync(user, DateTimeOffset.UtcNow.AddHours(2));
+            if (withActiveLockout)
+            {
+                await um.SetLockoutEnabledAsync(user, true);
+                await um.SetLockoutEndDateAsync(user, DateTimeOffset.UtcNow.AddHours(2));
+            }
 
             var locked = await service.RefreshTokenAsync(new RefreshTokenDto { RefreshToken = token });
 
             Assert.Equal(HttpStatusCode.Forbidden, locked.StatusCode);
-            Assert.Equal(expectedLockoutCode, locked.ErrorCode);
+            Assert.Equal(expectedErrorCode, locked.ErrorCode);
+            Assert.Null(locked.Data);
             var persisted = await db.Users.AsNoTracking().SingleAsync(u => u.Id == user.Id);
-            Assert.Null(persisted.RefreshToken);
+            if (expectedTokenRevoked)
+                Assert.Null(persisted.RefreshToken);
+            else
+                Assert.Equal(token, persisted.RefreshToken);
         }
     }
 

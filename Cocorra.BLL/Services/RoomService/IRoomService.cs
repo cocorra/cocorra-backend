@@ -41,14 +41,15 @@ public interface IRoomService
     Task<bool> MarkHostDisconnectedAsync(Guid roomId, Guid hostId);
 
     /// <summary>
-    /// Cancels a running grace window because the host came back. Returns true only if a
-    /// window was actually open, so the caller can tell a genuine reconnect from an ordinary
-    /// join and broadcast accordingly.
+    /// Cancels a running grace window because the host is here. Returns true only if a window
+    /// was open. That is also the case on her first entry, because a room goes live with the
+    /// window running; the caller has to tell that apart from a reconnect.
     /// </summary>
     Task<bool> ClearHostDisconnectedAsync(Guid roomId, Guid hostId);
 
     /// <summary>
-    /// Ends every Live room whose host has been gone longer than the grace window.
+    /// Ends every Live room whose host has been gone, or has never entered, for longer than
+    /// the grace window.
     /// Returns the rooms it ended, so the caller can tell their participants.
     /// </summary>
     Task<IReadOnlyList<Guid>> EndRoomsWithExpiredHostGraceAsync(DateTime disconnectedBefore);

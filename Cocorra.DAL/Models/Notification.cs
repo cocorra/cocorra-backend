@@ -17,6 +17,9 @@ public class Notification : BaseEntity
     public string Message { get; set; } = string.Empty;
 
     public NotificationType Type { get; set; }
+
+    /// <summary>Only set for a message to everybody that was sent with a kind.</summary>
+    public BroadcastKind? Kind { get; set; }
     public Guid? ReferenceId { get; set; }
 
     public bool IsRead { get; set; } = false;

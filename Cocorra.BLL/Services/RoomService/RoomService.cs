@@ -39,6 +39,7 @@ public class RoomService : ResponseHandler, IRoomService
     private readonly IAuditLogService? _auditLog;
     private readonly InviteSettings _inviteSettings;
     private readonly IRoomCategoryRepository? _roomCategoryRepo;
+    private readonly RoomLifecycleSettings _roomLifecycle;
 
     private static readonly HashSet<int> AllowedDurations = new() { 2, 3 };
 
@@ -53,10 +54,11 @@ public class RoomService : ResponseHandler, IRoomService
         IOptions<LiveKitSettings> liveKitSettings,
         IEventTracker eventTracker,
         ILogger<RoomService> logger,
-        // Optional so existing direct callers keep compiling; DI always supplies all three.
+        // Optional so existing direct callers keep compiling; DI always supplies all four.
         IAuditLogService? auditLog = null,
         IOptions<InviteSettings>? inviteSettings = null,
-        IRoomCategoryRepository? roomCategoryRepo = null)
+        IRoomCategoryRepository? roomCategoryRepo = null,
+        IOptions<RoomLifecycleSettings>? roomLifecycle = null)
     {
         _roomRepo = roomRepo;
         _mediator = mediator;
@@ -71,7 +73,17 @@ public class RoomService : ResponseHandler, IRoomService
         _auditLog = auditLog;
         _inviteSettings = inviteSettings?.Value ?? new InviteSettings();
         _roomCategoryRepo = roomCategoryRepo;
+        _roomLifecycle = roomLifecycle?.Value ?? new RoomLifecycleSettings();
     }
+
+    /// <summary>
+    /// The Room.HostDisconnectedAt of a room that goes live before its host has entered it.
+    /// The sweep ends a room HostReconnectGraceSeconds after that value, so it lies ahead of
+    /// <paramref name="wentLiveAt"/> by what the first-entry window is longer.
+    /// </summary>
+    private DateTime HostAbsentUntilFirstEntry(DateTime wentLiveAt) =>
+        wentLiveAt.AddSeconds(Math.Max(
+            0, _roomLifecycle.HostFirstEntryGraceSeconds - _roomLifecycle.HostReconnectGraceSeconds));
 
     private Task RecordAuditAsync(AuditEntry entry) =>
         _auditLog is null ? Task.CompletedTask : _auditLog.RecordAsync(entry);
@@ -202,6 +214,7 @@ public class RoomService : ResponseHandler, IRoomService
                 // Go-live path 1 of 2 — created directly as live. StartDate is the scheduled
                 // time and is not a substitute: see Room.WentLiveAt.
                 WentLiveAt = status == RoomStatus.Live ? now : null,
+                HostDisconnectedAt = status == RoomStatus.Live ? HostAbsentUntilFirstEntry(now) : null,
                 CreatedAt = now,
                 ImagePath = imagePath,
                 DurationHours = dto.DurationHours,
@@ -817,6 +830,22 @@ public class RoomService : ResponseHandler, IRoomService
         room.ActualStartedAtUtc ??= DateTime.UtcNow;
         room.WentLiveAt = room.ActualStartedAtUtc;
         room.InitialBookedDurationMinutes ??= room.DurationHours * 60;
+        room.HostDisconnectedAt = HostAbsentUntilFirstEntry(DateTime.UtcNow);
+
+        // One save for the live status, the host's countdown and her own row. From here on she
+        // can enter while the reminders below are still being sent: a later stamp would count
+        // down on a host who is already inside, and a later row would collide with the one
+        // JoinRoomAsync adds for her.
+        await _roomRepo.AddParticipantAsync(new RoomParticipant
+        {
+            RoomId = roomId,
+            UserId = hostId,
+            Status = ParticipantStatus.Active,
+            IsOnStage = true,
+            IsMuted = false,
+            JoinedAt = DateTime.UtcNow,
+            LastUnmutedAt = DateTime.UtcNow
+        });
         await _roomRepo.UpdateAsync(room);
 
         // Go-live path 2 of 2.
@@ -842,18 +871,6 @@ public class RoomService : ResponseHandler, IRoomService
                 selectionMode = room.SelectionMode.ToString()
             });
         }
-
-        var hostParticipant = new RoomParticipant
-        {
-            RoomId = roomId,
-            UserId = hostId,
-            Status = ParticipantStatus.Active,
-            IsOnStage = true,
-            IsMuted = false,
-            JoinedAt = DateTime.UtcNow,
-            LastUnmutedAt = DateTime.UtcNow
-        };
-        await _roomRepo.AddParticipantAsync(hostParticipant);
 
         var reminders = await _roomRepo.GetRemindersByRoomIdAsync(roomId);
         if (reminders.Any())
@@ -882,7 +899,13 @@ public class RoomService : ResponseHandler, IRoomService
 
             await _roomRepo.AddNotificationsAsync(notifications);
 
-            var data = new Dictionary<string, string> { { "type", "room" }, { "roomId", room.Id.ToString() } };
+            var data = new Dictionary<string, string>
+            {
+                { "type", "room" },
+                { "roomId", room.Id.ToString() },
+                // Join requests and approvals share the type; the home screen widget must tell them apart.
+                { "event", "started" }
+            };
             foreach (var (token, text) in pushes)
             {
                 await _pushService.SendPushNotificationAsync(token, text.Title, text.Body, data);
@@ -1022,10 +1045,7 @@ public class RoomService : ResponseHandler, IRoomService
             }
             p.Status = ParticipantStatus.Left;
             p.LeftAt = DateTime.UtcNow; // AN-031
-            p.IsOnStage = false;
-            p.IsMuted = true;
-            p.IsHandRaised = false;
-            await _roomRepo.UpdateParticipantAsync(p);
+            await _roomRepo.ResetParticipantStageStateAsync(p);
         }
 
         await _roomRepo.SaveChangesAsync();
@@ -1170,6 +1190,11 @@ public class RoomService : ResponseHandler, IRoomService
 
         foreach (var room in expired)
         {
+            // Ending the rooms before this one takes time, and these entities are tracked: only
+            // the database knows whether the host has come back since the list was read.
+            if (!await _roomRepo.IsHostGraceExpiredAsync(room.Id, disconnectedBefore))
+                continue;
+
             // Through EndRoomAsync rather than setting Status directly: it is what closes the
             // open mic segments and emits the speaking-time events, and a second implementation
             // of "end a room" would drift from this one within a release.
@@ -1248,11 +1273,8 @@ public class RoomService : ResponseHandler, IRoomService
 
         participant.Status = ParticipantStatus.Left;
         participant.LeftAt = DateTime.UtcNow; // AN-031
-        participant.IsOnStage = false;
-        participant.IsMuted = true;
-        participant.IsHandRaised = false;
 
-        await _roomRepo.UpdateParticipantAsync(participant);
+        await _roomRepo.ResetParticipantStageStateAsync(participant);
         await _roomRepo.SaveChangesAsync();
     }
 

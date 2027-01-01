@@ -8,6 +8,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Linq.Expressions;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Cocorra.DAL.Repository.RoomRepository
@@ -114,10 +115,34 @@ namespace Cocorra.DAL.Repository.RoomRepository
             await _dbContext.RoomParticipants.AddAsync(participant);
         }
 
-        public async Task UpdateParticipantAsync(RoomParticipant participant)
+        public Task UpdateParticipantAsync(RoomParticipant participant)
         {
-            _dbContext.RoomParticipants.Update(participant);
-            await Task.CompletedTask;
+            if (_dbContext.Entry(participant).State == EntityState.Detached)
+                _dbContext.RoomParticipants.Update(participant);
+
+            return Task.CompletedTask;
+        }
+
+        public Task ResetParticipantStageStateAsync(RoomParticipant participant)
+        {
+            participant.IsOnStage = false;
+            participant.IsMuted = true;
+            participant.IsHandRaised = false;
+            participant.LastUnmutedAt = null;
+
+            var entry = _dbContext.Entry(participant);
+            if (entry.State == EntityState.Detached)
+                _dbContext.RoomParticipants.Attach(participant);
+
+            // Force EF Core to write these reset columns even when they match the loaded
+            // snapshot, so a concurrent unmute or stage approval between load and save
+            // cannot survive an exit. Leave untouched columns like ExtraMinutesGranted alone.
+            entry.Property(p => p.IsOnStage).IsModified = true;
+            entry.Property(p => p.IsMuted).IsModified = true;
+            entry.Property(p => p.IsHandRaised).IsModified = true;
+            entry.Property(p => p.LastUnmutedAt).IsModified = true;
+
+            return Task.CompletedTask;
         }
 
         public async Task RemoveParticipantAsync(RoomParticipant participant)
@@ -388,12 +413,20 @@ namespace Cocorra.DAL.Repository.RoomRepository
         {
             // Tracked, not AsNoTracking: the caller ends these rooms through the same context.
             return await _dbContext.Rooms
-                .Where(r => r.Status == RoomStatus.Live
-                            && r.HostDisconnectedAt != null
-                            && r.HostDisconnectedAt < disconnectedBefore)
+                .Where(HostGraceExpired(disconnectedBefore))
                 .OrderBy(r => r.HostDisconnectedAt)
                 .ToListAsync();
         }
+
+        public Task<bool> IsHostGraceExpiredAsync(Guid roomId, DateTime disconnectedBefore) =>
+            _dbContext.Rooms
+                .Where(HostGraceExpired(disconnectedBefore))
+                .AnyAsync(r => r.Id == roomId);
+
+        private static Expression<Func<Room, bool>> HostGraceExpired(DateTime disconnectedBefore) =>
+            r => r.Status == RoomStatus.Live
+                 && r.HostDisconnectedAt != null
+                 && r.HostDisconnectedAt < disconnectedBefore;
 
         public async Task<List<Room>> GetLiveRoomsStartedBeforeAsync(DateTime wentLiveBefore)
         {
@@ -404,6 +437,206 @@ namespace Cocorra.DAL.Repository.RoomRepository
                             && r.WentLiveAt < wentLiveBefore)
                 .OrderBy(r => r.WentLiveAt)
                 .ToListAsync();
+        }
+
+        public async Task<List<ActiveSpeakerTurnRow>> GetActiveUnmutedStageSpeakersAsync(
+            CancellationToken ct = default)
+        {
+            var rows = await (
+                    from room in _dbContext.Rooms.AsNoTracking()
+                    where room.Status == RoomStatus.Live
+                    join participant in _dbContext.RoomParticipants.AsNoTracking()
+                        on room.Id equals participant.RoomId
+                    where participant.Status == ParticipantStatus.Active
+                          && participant.IsOnStage
+                          && !participant.IsMuted
+                          && participant.LastUnmutedAt != null
+                          && participant.UserId != room.HostId
+                    join user in _dbContext.Users.AsNoTracking()
+                        on participant.UserId equals user.Id into users
+                    from user in users.DefaultIfEmpty()
+                    orderby participant.LastUnmutedAt
+                    select new
+                    {
+                        room.Id,
+                        participant.UserId,
+                        room.DefaultSpeakerDurationMinutes,
+                        participant.ExtraMinutesGranted,
+                        participant.TotalSpokenSeconds,
+                        participant.LastUnmutedAt,
+                        FirstName = user != null ? user.FirstName : null,
+                        LastName = user != null ? user.LastName : null,
+                        UserName = user != null ? user.UserName : null,
+                        Email = user != null ? user.Email : null
+                    })
+                .ToListAsync(ct);
+
+            return rows
+                .Where(row => row.LastUnmutedAt.HasValue)
+                .Select(row => new ActiveSpeakerTurnRow(
+                    row.Id,
+                    row.UserId,
+                    row.DefaultSpeakerDurationMinutes,
+                    row.ExtraMinutesGranted,
+                    row.TotalSpokenSeconds,
+                    row.LastUnmutedAt!.Value,
+                    row.FirstName,
+                    row.LastName,
+                    row.UserName,
+                    row.Email))
+                .ToList();
+        }
+
+        public async Task<bool> TryEndExhaustedSpeakerTurnAsync(
+            EndSpeakerTurnRequest request,
+            CancellationToken ct = default)
+        {
+            var updatedRows = await _dbContext.RoomParticipants
+                .Where(p => p.RoomId == request.RoomId
+                            && p.UserId == request.UserId
+                            && p.Status == ParticipantStatus.Active
+                            && p.IsOnStage
+                            && !p.IsMuted
+                            && p.LastUnmutedAt == request.ExpectedLastUnmutedAt
+                            && p.ExtraMinutesGranted == request.ExpectedExtraMinutesGranted
+                            && _dbContext.Rooms.Any(r => r.Id == p.RoomId && r.Status == RoomStatus.Live))
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(p => p.IsMuted, true)
+                    .SetProperty(p => p.LastUnmutedAt, (DateTime?)null)
+                    .SetProperty(p => p.TotalSpokenSeconds, p => p.TotalSpokenSeconds + request.SpokenSecondsToAdd),
+                    ct);
+
+            return updatedRows == 1;
+        }
+
+        public async Task<bool> TrySelfMuteSpeakerTurnAsync(
+            MuteSpeakerTurnRequest request,
+            CancellationToken ct = default)
+        {
+            var updatedRows = await _dbContext.RoomParticipants
+                .Where(p => p.RoomId == request.RoomId
+                            && p.UserId == request.UserId
+                            && !p.IsMuted
+                            && p.LastUnmutedAt == request.ExpectedLastUnmutedAt)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(p => p.IsMuted, true)
+                    .SetProperty(p => p.LastUnmutedAt, (DateTime?)null)
+                    .SetProperty(p => p.TotalSpokenSeconds, p => p.TotalSpokenSeconds + request.SpokenSecondsToAdd),
+                    ct);
+
+            return updatedRows == 1;
+        }
+
+        public async Task<bool> TryUnmuteSpeakerTurnAsync(
+            UnmuteSpeakerTurnRequest request,
+            CancellationToken ct = default)
+        {
+            var updatedRows = await _dbContext.RoomParticipants
+                .Where(p => p.RoomId == request.RoomId
+                            && p.UserId == request.UserId
+                            && p.Status == ParticipantStatus.Active
+                            && p.IsOnStage
+                            && p.IsMuted
+                            && p.ExtraMinutesGranted >= request.MinimumExtraMinutesGranted
+                            && p.TotalSpokenSeconds == request.ExpectedTotalSpokenSeconds
+                            && _dbContext.Rooms.Any(r => r.Id == p.RoomId && r.Status == RoomStatus.Live))
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(p => p.IsMuted, false)
+                    .SetProperty(p => p.LastUnmutedAt, request.UnmutedAtUtc),
+                    ct);
+
+            return updatedRows == 1;
+        }
+
+        public async Task<SpeakerTurnStateRow?> GetFreshSpeakerTurnStateAsync(
+            Guid roomId,
+            Guid userId,
+            CancellationToken ct = default)
+        {
+            return await (
+                    from room in _dbContext.Rooms.AsNoTracking()
+                    where room.Id == roomId
+                    join participant in _dbContext.RoomParticipants.AsNoTracking()
+                        on room.Id equals participant.RoomId
+                    where participant.UserId == userId
+                    select new SpeakerTurnStateRow(
+                        room.Status,
+                        room.DefaultSpeakerDurationMinutes,
+                        participant.Status,
+                        participant.IsOnStage,
+                        participant.IsMuted,
+                        participant.ExtraMinutesGranted,
+                        participant.TotalSpokenSeconds,
+                        participant.LastUnmutedAt))
+                .FirstOrDefaultAsync(ct);
+        }
+
+        public async Task<int?> TryGrantExtraTimeAsync(
+            GrantExtraTimeRequest request,
+            CancellationToken ct = default)
+        {
+            if (_dbContext.Database.CurrentTransaction is not null)
+                return await ExecuteGrantExtraTimeUpdateAsync(request, ct);
+
+            // Wrap update and read in one transaction through the execution strategy so two
+            // concurrent grants serialize and each receives the exact total it stored.
+            var strategy = _dbContext.Database.CreateExecutionStrategy();
+            return await strategy.ExecuteAsync(async () =>
+            {
+                await using var transaction = await _dbContext.Database.BeginTransactionAsync(ct);
+
+                var storedTotal = await ExecuteGrantExtraTimeUpdateAsync(request, ct);
+                if (!storedTotal.HasValue)
+                {
+                    await transaction.RollbackAsync(ct);
+                    return null;
+                }
+
+                await transaction.CommitAsync(ct);
+                return storedTotal;
+            });
+        }
+
+        private async Task<int?> ExecuteGrantExtraTimeUpdateAsync(
+            GrantExtraTimeRequest request,
+            CancellationToken ct)
+        {
+            var updatedRows = await _dbContext.RoomParticipants
+                .Where(p => p.RoomId == request.RoomId
+                            && p.UserId == request.UserId
+                            && p.Status == ParticipantStatus.Active
+                            && p.IsOnStage
+                            && p.IsMuted == request.ExpectedIsMuted)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(p => p.ExtraMinutesGranted, p => p.ExtraMinutesGranted + request.MinutesToAdd),
+                    ct);
+
+            if (updatedRows != 1)
+                return null;
+
+            return await _dbContext.RoomParticipants
+                .AsNoTracking()
+                .Where(p => p.RoomId == request.RoomId && p.UserId == request.UserId)
+                .Select(p => p.ExtraMinutesGranted)
+                .SingleAsync(ct);
+        }
+
+        public async Task<List<ExhaustedMutedSpeakerRow>> GetExhaustedMutedStageSpeakersAsync(
+            CancellationToken ct = default)
+        {
+            return await (
+                    from room in _dbContext.Rooms.AsNoTracking()
+                    where room.Status == RoomStatus.Live
+                    join participant in _dbContext.RoomParticipants.AsNoTracking()
+                        on room.Id equals participant.RoomId
+                    where participant.Status == ParticipantStatus.Active
+                          && participant.IsOnStage
+                          && participant.IsMuted
+                          && participant.UserId != room.HostId
+                          && (room.DefaultSpeakerDurationMinutes + participant.ExtraMinutesGranted) * 60.0
+                             <= participant.TotalSpokenSeconds
+                    select new ExhaustedMutedSpeakerRow(room.Id, participant.UserId))
+                .ToListAsync(ct);
         }
     }
 }

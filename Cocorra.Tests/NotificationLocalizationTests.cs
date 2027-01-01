@@ -308,7 +308,7 @@ public class NotificationLocalizationTests
         var notifRepo = new NotificationRepository(db);
         var pushMock = new Mock<IPushNotificationService>();
         pushMock
-            .Setup(p => p.SendMulticastPushNotificationAsync(It.IsAny<IReadOnlyList<string>>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, string>?>()))
+            .Setup(p => p.SendMulticastPushNotificationAsync(It.IsAny<IReadOnlyList<string>>(), It.IsAny<MulticastPush>()))
             .ReturnsAsync(new MulticastPushResult(2, 0, Array.Empty<string>()));
 
         var service = new AdminService(
@@ -343,9 +343,7 @@ public class NotificationLocalizationTests
         });
         pushMock.Verify(p => p.SendMulticastPushNotificationAsync(
             It.Is<IReadOnlyList<string>>(tokens => tokens.Count == 2),
-            "Maintenance tonight",
-            "Servers will restart at 03:00 UTC.",
-            It.IsAny<Dictionary<string, string>?>()), Times.Once);
+            new MulticastPush("Maintenance tonight", "Servers will restart at 03:00 UTC.")), Times.Once);
     }
 
     // =========================================================================
@@ -420,6 +418,7 @@ public class NotificationLocalizationTests
         Assert.Equal(expected.Title, pushed!.Value.Title);
         Assert.Equal(expected.Body, pushed.Value.Body);
         Assert.Equal("room", pushed.Value.Data["type"]);
+        Assert.DoesNotContain("event", pushed.Value.Data.Keys);
         Assert.Equal(roomId.ToString(), pushed.Value.Data["roomId"]);
 
         // SignalR NewJoinRequest payload stays English byte-for-byte regardless of host language.
@@ -501,6 +500,7 @@ public class NotificationLocalizationTests
         Assert.Equal(expected.Title, pushes[0].Title);
         Assert.Equal(expected.Body, pushes[0].Body);
         Assert.Equal("room", pushes[0].Data["type"]);
+        Assert.DoesNotContain("event", pushes[0].Data.Keys);
         Assert.Equal(roomId.ToString(), pushes[0].Data["roomId"]);
 
         // 2. RoomJoinRequestService.RespondAsync (real SQLite via SqliteTestHost)
@@ -625,6 +625,7 @@ public class NotificationLocalizationTests
         {
             Assert.Equal("room", p.Data["type"]);
             Assert.Equal(roomId.ToString(), p.Data["roomId"]);
+            Assert.Equal("started", p.Data["event"]);
         });
     }
 
@@ -922,8 +923,13 @@ public class NotificationLocalizationTests
         Assert.Equal("account_locked", pushed.Value.Data["type"]);
         Assert.True(pushed.Value.Data.ContainsKey("lockout_end"));
 
-        // SignalR ForceLogout stays English byte-for-byte.
-        realTimeMock.Verify(r => r.ForceLogoutAsync(reportedUserId, expectedSignalRReason), Times.Once);
+        // SignalR ForceLogout stays English byte-for-byte and carries the same lockout instant as the push.
+        realTimeMock.Verify(
+            r => r.ForceLogoutAsync(
+                reportedUserId,
+                expectedSignalRReason,
+                It.Is<DateTimeOffset?>(d => d.HasValue && d.Value.UtcDateTime.ToString("O") == pushed.Value.Data["lockout_end"])),
+            Times.Once);
     }
 
     [Theory]

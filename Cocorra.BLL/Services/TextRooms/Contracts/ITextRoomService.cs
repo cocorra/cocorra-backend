@@ -33,6 +33,9 @@ namespace Cocorra.BLL.Services.TextRooms
         /// </summary>
         Task<TextRoomJoinResultDto> JoinAsync(Guid roomId, Guid userId, bool viewerIsStaff, string connectionId);
 
+        /// <summary>True when the user has been kicked from any room in the room's overflow family.</summary>
+        Task<bool> IsKickedFromFamilyAsync(Guid roomId, Guid userId);
+
         /// <summary>
         /// Removes this connection from the room, updates LastSeenAt and broadcasts presence when the
         /// user has no connection left there.
@@ -43,17 +46,19 @@ namespace Cocorra.BLL.Services.TextRooms
         Task DisconnectAsync(string connectionId);
 
         /// <summary>
-        /// Members only (has a participant row, not kicked): Forbidden otherwise. Excludes deleted
-        /// messages and messages at or before HistoryClearedAt. Newest page first in the query,
-        /// returned in ascending Id order. limit is clamped to [1, HistoryPageMax].
+        /// Members only (has a participant row and not kicked anywhere in the family): Forbidden
+        /// otherwise. Excludes deleted messages, messages at or before HistoryClearedAt, and for
+        /// non-staff viewers messages from users the viewer has blocked. Newest page first in the
+        /// query, returned in ascending Id order. limit is clamped to [1, HistoryPageMax].
         /// </summary>
-        Task<Response<List<TextRoomMessageDto>>> GetMessagesAsync(Guid roomId, Guid userId, long? beforeId, int limit);
+        Task<Response<List<TextRoomMessageDto>>> GetMessagesAsync(
+            Guid roomId, Guid userId, long? beforeId, int limit, bool viewerIsStaff = false);
 
         /// <summary>
-        /// Pipeline, in order: room exists (NotFound) and Active (Closed) → caller is a non-kicked
-        /// participant currently online (NotMember) → not muted (Muted, with MutedUntil) → trimmed
-        /// content non-empty (Empty) → length &lt;= MaxMessageLength (TooLong) → slow mode unless staff
-        /// (SlowMode, with RetryAfterSeconds) → IWordFilter (Blocked: nothing persisted) → persist →
+        /// Pipeline, in order: room exists (NotFound) and Active (Closed) → caller is not kicked
+        /// in the family and is an online participant (NotMember) → not muted (Muted, with MutedUntil) →
+        /// trimmed content non-empty (Empty) → length &lt;= MaxMessageLength (TooLong) → slow mode unless
+        /// staff (SlowMode, with RetryAfterSeconds) → IWordFilter (Blocked: nothing persisted) → persist →
         /// auto-report through ITextRoomReportService when the filter requires it → broadcast.
         /// Returns Masked instead of Sent when the filter masked the content.
         /// </summary>
@@ -62,7 +67,8 @@ namespace Cocorra.BLL.Services.TextRooms
         /// <summary>
         /// A persisted 1-on-1 message, saved through IChatService with OriginTextRoomId set, so it
         /// shows in the regular chat list after the room ends. Forbidden when the room disallows
-        /// private chat, or when either user is not a non-kicked participant of the room.
+        /// private chat, when either user is kicked anywhere in the family, or when either user is
+        /// not a participant of this room.
         /// </summary>
         Task<Response<MessageDto>> SendPrivateMessageAsync(Guid roomId, Guid senderId, Guid targetUserId, string? content);
     }

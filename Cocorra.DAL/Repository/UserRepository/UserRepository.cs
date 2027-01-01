@@ -109,12 +109,147 @@ namespace Cocorra.DAL.Repository.UserRepository
 
         public async Task<(int TotalCount, List<PendingVoiceReviewRecord> Items)> GetPendingVoiceReviewsAsync(
             int pageNumber,
-            int pageSize, AccountFilters? filters = null, bool allowEmail = false)
+            int pageSize, AccountFilters? filters = null, bool allowAdminFilters = false)
+        {
+            if (HasDisallowedNonAdminQueueFilters(filters, allowAdminFilters))
+                return (0, new List<PendingVoiceReviewRecord>());
+
+            var term = filters?.Search?.Trim();
+            if (!string.IsNullOrEmpty(term) && !allowAdminFilters)
+                return (0, new List<PendingVoiceReviewRecord>());
+
+            var query = await BuildVoiceReviewQueueQueryAsync(filters, allowAdminFilters);
+
+            if (!string.IsNullOrEmpty(term))
+            {
+                query = query.Where(u => (u.FirstName + " " + u.LastName).Contains(term)
+                    || (u.Email != null && u.Email.Contains(term)));
+            }
+
+            var totalCount = await query.CountAsync();
+            var paged = OrderByVoiceSubmission(query, filters)
+                .Skip((pageNumber - 1) * pageSize)
+                .Take(pageSize);
+
+            return (totalCount, await ProjectVoiceReviewRecordsAsync(paged));
+        }
+
+        public async Task<List<Guid>> GetPendingVoiceReviewCandidateIdsAsync(
+            AccountFilters? filters = null,
+            bool allowAdminFilters = false)
+        {
+            if (HasDisallowedNonAdminQueueFilters(filters, allowAdminFilters))
+                return new List<Guid>();
+
+            var query = await BuildVoiceReviewQueueQueryAsync(filters, allowAdminFilters);
+            return await query
+                .Select(u => u.Id)
+                .ToListAsync();
+        }
+
+        public async Task<List<PendingVoiceReviewRecord>> GetPendingVoiceReviewsByIdsAsync(
+            IReadOnlyCollection<Guid> userIds,
+            AccountFilters? filters = null,
+            bool allowAdminFilters = false)
+        {
+            if (HasDisallowedNonAdminQueueFilters(filters, allowAdminFilters))
+                return new List<PendingVoiceReviewRecord>();
+
+            var distinctIds = userIds.Distinct().ToList();
+            if (distinctIds.Count == 0)
+                return new List<PendingVoiceReviewRecord>();
+
+            var query = (await BuildVoiceReviewQueueQueryAsync(filters, allowAdminFilters))
+                .Where(u => distinctIds.Contains(u.Id));
+
+            return await ProjectVoiceReviewRecordsAsync(OrderByVoiceSubmission(query, filters));
+        }
+
+        private static bool HasDisallowedNonAdminQueueFilters(AccountFilters? filters, bool allowAdminFilters) =>
+            !allowAdminFilters && filters?.Status is { } status && status != UserStatus.Pending;
+
+        private static IOrderedQueryable<ApplicationUser> OrderByVoiceSubmission(
+            IQueryable<ApplicationUser> query,
+            AccountFilters? filters) =>
+            query.OrderPage(
+                u => u.VoiceVerificationSubmittedAtUtc ?? u.CreatedAt,
+                u => u.Id,
+                filters?.SortDir ?? SortDirection.Asc);
+
+        private static async Task<List<PendingVoiceReviewRecord>> ProjectVoiceReviewRecordsAsync(
+            IQueryable<ApplicationUser> query)
+        {
+            var rows = await query
+                .Select(u => new
+                {
+                    u.Id,
+                    SubmittedAtUtc = u.VoiceVerificationSubmittedAtUtc ?? u.CreatedAt,
+                    u.Status,
+                    u.VoiceVerificationPath,
+                    u.VoiceVerificationVersion
+                })
+                .ToListAsync();
+
+            return rows
+                .Select(r => new PendingVoiceReviewRecord(
+                    r.Id,
+                    DateTime.SpecifyKind(r.SubmittedAtUtc, DateTimeKind.Utc),
+                    r.VoiceVerificationPath,
+                    r.Status,
+                    r.VoiceVerificationVersion))
+                .ToList();
+        }
+
+        public async Task<VoiceReviewTarget?> GetVoiceReviewTargetAsync(Guid userId)
+        {
+            var row = await _dbContext.Users
+                .AsNoTracking()
+                .Where(u => u.Id == userId)
+                .Select(u => new
+                {
+                    u.Id,
+                    u.Email,
+                    u.FirstName,
+                    u.PreferredLanguage,
+                    u.FcmToken,
+                    u.Status,
+                    u.VoiceVerificationPath,
+                    u.VoiceVerificationVersion,
+                    u.ConcurrencyStamp,
+                    Roles = _dbContext.UserRoles
+                        .Where(ur => ur.UserId == u.Id)
+                        .Join(_dbContext.Roles, ur => ur.RoleId, r => r.Id, (ur, r) => r.Name)
+                        .Where(name => name != null)
+                        .Select(name => name!)
+                        .ToList()
+                })
+                .SingleOrDefaultAsync();
+
+            if (row == null)
+                return null;
+
+            return new VoiceReviewTarget(
+                row.Id,
+                row.Email,
+                row.FirstName,
+                row.PreferredLanguage,
+                row.FcmToken,
+                row.Status,
+                row.VoiceVerificationPath,
+                row.VoiceVerificationVersion,
+                row.ConcurrencyStamp,
+                row.Roles);
+        }
+
+        private async Task<IQueryable<ApplicationUser>> BuildVoiceReviewQueueQueryAsync(
+            AccountFilters? filters,
+            bool allowAdminFilters)
         {
             var protectedRoleIds = await GetRoleIdsAsync(AppRoles.ProtectedFromModerators);
 
-            // Legacy callers without queue options expect only actionable submissions.
-            var includeReRecord = filters?.Status == UserStatus.ReRecord || filters?.IncludeReRecord == true;
+            // The dashboard sends IncludeReRecord for every reviewer, so it is ignored for non-Admins, not refused.
+            var includeReRecord = allowAdminFilters
+                && (filters?.Status == UserStatus.ReRecord || filters?.IncludeReRecord == true);
             var query = _dbContext.Users
                 .AsNoTracking()
                 .Where(u => (includeReRecord && u.Status == UserStatus.ReRecord)
@@ -128,34 +263,10 @@ namespace Cocorra.DAL.Repository.UserRepository
             }
 
             if (filters?.Status is { } status) query = query.Where(u => u.Status == status);
-            if (filters?.From is DateTime from) query = query.Where(u => u.CreatedAt >= from);
-            if (filters?.To is DateTime to) query = query.Where(u => u.CreatedAt < to);
-            if (filters?.Search?.Trim() is { Length: > 0 } term)
-                query = query.Where(u => (u.FirstName + " " + u.LastName).Contains(term)
-                    || (allowEmail && u.Email != null && u.Email.Contains(term)));
-            var totalCount = await query.CountAsync();
+            if (filters?.From is DateTime from) query = query.Where(u => (u.VoiceVerificationSubmittedAtUtc ?? u.CreatedAt) >= from);
+            if (filters?.To is DateTime to) query = query.Where(u => (u.VoiceVerificationSubmittedAtUtc ?? u.CreatedAt) < to);
 
-            var rows = await query
-                .OrderPage(u => u.CreatedAt, u => u.Id, filters?.SortDir ?? SortDirection.Asc)
-                .Skip((pageNumber - 1) * pageSize)
-                .Take(pageSize)
-                .Select(u => new
-                {
-                    u.Id,
-                    u.CreatedAt,
-                    u.Status,
-                    u.VoiceVerificationPath
-                })
-                .ToListAsync();
-
-            var items = rows
-                .Select(r => new PendingVoiceReviewRecord(
-                    r.Id,
-                    DateTime.SpecifyKind(r.CreatedAt, DateTimeKind.Utc),
-                    r.VoiceVerificationPath, r.Status))
-                .ToList();
-
-            return (totalCount, items);
+            return query;
         }
 
         public async Task<Dictionary<Guid, UserIdentitySummary>> GetUserIdentitiesByIdsAsync(IEnumerable<Guid> userIds)

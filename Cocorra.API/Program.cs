@@ -3,6 +3,7 @@ using System.Threading.RateLimiting;
 using Cocorra.BLL.Services.AuditLogs;
 using Cocorra.BLL.Services.SystemLogs;
 using Cocorra.BLL.Base;
+using Cocorra.API.Extensions;
 using Cocorra.API.Hubs;
 using Cocorra.API.Seeder;
 using Cocorra.BLL.Services.AdminService;
@@ -264,10 +265,13 @@ builder.Services.AddSingleton<Cocorra.BLL.Services.Storage.IStorageUrlSigner, Co
 builder.Services.AddScoped<Cocorra.BLL.Services.Storage.IPrivateFileUrlIssuer, Cocorra.BLL.Services.Storage.PrivateFileUrlIssuer>();
 builder.Services.Configure<Cocorra.BLL.Services.RoomInviteService.InviteSettings>(
     builder.Configuration.GetSection(Cocorra.BLL.Services.RoomInviteService.InviteSettings.SectionName));
+builder.Services.AddOccasionDates(builder.Configuration);
 builder.Services.AddScoped<Cocorra.DAL.Repository.RoomInviteRepository.IRoomInviteRepository, Cocorra.DAL.Repository.RoomInviteRepository.RoomInviteRepository>();
 builder.Services.AddScoped<Cocorra.BLL.Services.RoomInviteService.IRoomInviteService, Cocorra.BLL.Services.RoomInviteService.RoomInviteService>();
 builder.Services.AddScoped<Cocorra.BLL.Services.RoomService.IRoomShareLinkService, Cocorra.BLL.Services.RoomService.RoomShareLinkService>();
 builder.Services.AddScoped<Cocorra.BLL.Services.RoomService.IRoomCreationSuggestionService, Cocorra.BLL.Services.RoomService.RoomCreationSuggestionService>();
+builder.Services.AddScoped<Cocorra.DAL.Repository.RoomTopicRepository.IRoomTopicRepository, Cocorra.DAL.Repository.RoomTopicRepository.RoomTopicRepository>();
+builder.Services.AddScoped<Cocorra.BLL.Services.RoomService.IRecentRoomTopicService, Cocorra.BLL.Services.RoomService.RecentRoomTopicService>();
 builder.Services.AddScoped<Cocorra.BLL.Services.RoomService.IRoomJoinRequestService, Cocorra.BLL.Services.RoomService.RoomJoinRequestService>();
 builder.Services.AddHttpClient<IEmailService, EmailService>(c => c.Timeout = TimeSpan.FromSeconds(15));
 // OTP emails are sent in the background so response times don't reveal which emails are registered.
@@ -306,7 +310,8 @@ builder.Services.AddMediatR(cfg =>
 builder.Services.AddScoped<INotificationService, NotificationService>();
 builder.Services.AddScoped<Cocorra.BLL.Services.RealTimeNotifier.IRealTimeNotifier, Cocorra.API.Services.SignalRNotifier>();
 builder.Services.Configure<LiveKitSettings>(builder.Configuration.GetSection("LiveKit"));
-builder.Services.AddScoped<ILiveKitService, LiveKitService>();
+builder.Services.AddHttpClient<ILiveKitService, LiveKitService>(c => c.Timeout = TimeSpan.FromSeconds(10))
+    .RemoveAllLoggers();
 
 // Holds a Live room open while a disconnected host reconnects; the hosted service below
 // closes the ones whose host never comes back.
@@ -317,6 +322,7 @@ builder.Services.AddHostedService<HostReconnectGraceService>();
 // Enforces the DurationHours the room was booked for, which nothing did until now — a host who
 // never ended their room left it Live indefinitely.
 builder.Services.AddHostedService<RoomDurationLimitService>();
+builder.Services.AddHostedService<Cocorra.API.Services.SpeakingTimeLimitService>();
 
 // Analytics — Data-Driven Decisions
 builder.Services.Configure<EventTrackingOptions>(builder.Configuration.GetSection(EventTrackingOptions.SectionName));
@@ -544,7 +550,8 @@ builder.Services.AddAuthentication(options =>
         OnTokenValidated = async context =>
         {
             var userManager = context.HttpContext.RequestServices.GetRequiredService<UserManager<ApplicationUser>>();
-            var rejection = await Cocorra.API.Authorization.TokenSessionValidator.GetRejectionReasonAsync(userManager, context.Principal);
+            var rejection = await Cocorra.API.Authorization.TokenSessionValidator.GetRejectionReasonAsync(
+                userManager, context.Principal, context.HttpContext.Request.Path);
             if (rejection != null)
                 context.Fail(rejection);
         }

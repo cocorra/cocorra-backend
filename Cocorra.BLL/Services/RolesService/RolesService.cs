@@ -125,42 +125,204 @@ namespace Cocorra.BLL.Services.RolesService
             DisplayName = displayNames.GetValueOrDefault(role.Id) ?? role.Name!
         };
 
+        private sealed record RoleReplacementOutcome(
+            bool Committed,
+            Response<string> Response,
+            string? TargetEmail = null,
+            List<string>? Added = null,
+            List<string>? Removed = null);
+
         public async Task<Response<string>> ManageUserRolesAsync(ManageUserRolesDto model, Guid actorUserId)
         {
-            var user = await _userManager.FindByIdAsync(model.UserId.ToString());
-            if (user == null) return BadRequest<string>("User not found");
+            var inputError = ValidateManageUserRolesInput(model, actorUserId);
+            if (inputError != null)
+                return inputError;
 
-            if (await _userManager.IsInRoleAsync(user, AppRoles.Admin))
-                return BadRequest<string>("Cannot modify roles of an Admin account.");
+            var strategy = _context.Database.CreateExecutionStrategy();
+            var outcome = await strategy.ExecuteAsync(() => ExecuteRoleReplacementAsync(model));
 
-            var (resolvedRoles, roleError) = await ValidateAndResolveAssignableRolesAsync(
-                model.Roles ?? new List<string>(),
-                "Cannot assign the Admin role through this endpoint.");
-            if (roleError != null)
-                return BadRequest<string>(roleError);
+            if (!outcome.Committed)
+                return outcome.Response;
 
-            var currentRoles = await _userManager.GetRolesAsync(user);
-            var rolesToAdd = resolvedRoles.Except(currentRoles, StringComparer.OrdinalIgnoreCase).ToList();
-            var rolesToRemove = currentRoles.Except(resolvedRoles, StringComparer.OrdinalIgnoreCase).ToList();
+            await _auditLog.RecordAsync(new AuditEntry(
+                AuditActions.UserRolesChanged,
+                actorUserId,
+                model.UserId,
+                outcome.TargetEmail,
+                new { added = outcome.Added, removed = outcome.Removed })
+            {
+                Category = AuditCategories.Roles,
+                EntityType = AuditEntityTypes.User,
+                EntityId = model.UserId.ToString()
+            });
 
-            if (!rolesToAdd.Any() && !rolesToRemove.Any())
-                return BadRequest<string>("No changes detected.");
+            return outcome.Response;
+        }
 
+        private Response<string>? ValidateManageUserRolesInput(ManageUserRolesDto? model, Guid actorUserId)
+        {
+            if (model == null)
+                return BadRequest<string>("Invalid role update request.");
+
+            if (model.UserId == Guid.Empty)
+                return BadRequest<string>("User not found");
+
+            if (model.UserId == actorUserId)
+                return BadRequest<string>("You cannot modify your own roles.");
+
+            if (model.Roles == null || model.Roles.Count == 0)
+                return BadRequest<string>("At least one role is required.");
+
+            if (model.Roles.Any(string.IsNullOrWhiteSpace))
+                return BadRequest<string>("Role names cannot be blank.");
+
+            if (model.ExpectedRoles != null && model.ExpectedRoles.Any(string.IsNullOrWhiteSpace))
+                return BadRequest<string>("Expected role names cannot be blank.");
+
+            return null;
+        }
+
+        private async Task<RoleReplacementOutcome> ExecuteRoleReplacementAsync(ManageUserRolesDto model)
+        {
+            var isRelational = _context.Database.IsRelational();
+            await using var transaction = isRelational
+                ? await _context.Database.BeginTransactionAsync()
+                : null;
+
+            async Task<RoleReplacementOutcome> RollbackAsync(Response<string> response)
+            {
+                if (transaction != null)
+                    await transaction.RollbackAsync();
+
+                _context.ChangeTracker.Clear();
+                return new RoleReplacementOutcome(false, response);
+            }
+
+            try
+            {
+                var (user, userError) = await LoadAndLockRoleTargetAsync(model.UserId, isRelational);
+                if (userError != null)
+                    return await RollbackAsync(userError);
+
+                var currentRoles = await LoadUserRoleNamesAsync(user!.Id);
+                if (currentRoles.Contains(AppRoles.Admin, StringComparer.OrdinalIgnoreCase))
+                    return await RollbackAsync(BadRequest<string>("Cannot modify roles of an Admin account."));
+
+                var (resolvedRoles, roleError) = await ValidateAndResolveAssignableRolesAsync(
+                    model.Roles,
+                    "Cannot assign the Admin role through this endpoint.");
+                if (roleError != null)
+                    return await RollbackAsync(BadRequest<string>(roleError));
+
+                var expectedRolesError = await VerifyExpectedRolesAsync(model.ExpectedRoles, currentRoles);
+                if (expectedRolesError != null)
+                    return await RollbackAsync(expectedRolesError);
+
+                var rolesToAdd = resolvedRoles.Except(currentRoles, StringComparer.OrdinalIgnoreCase).ToList();
+                var rolesToRemove = currentRoles.Except(resolvedRoles, StringComparer.OrdinalIgnoreCase).ToList();
+                if (!rolesToAdd.Any() && !rolesToRemove.Any())
+                    return await RollbackAsync(BadRequest<string>("No changes detected."));
+
+                var mutationError = await ApplyRoleMutationsAsync(user, resolvedRoles, rolesToAdd, rolesToRemove);
+                if (mutationError != null)
+                    return await RollbackAsync(mutationError);
+
+                if (transaction != null)
+                    await transaction.CommitAsync();
+
+                return new RoleReplacementOutcome(
+                    true,
+                    Success("User roles updated successfully"),
+                    user.Email,
+                    rolesToAdd,
+                    rolesToRemove);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return await RollbackAsync(Conflict<string>(
+                    "The user's roles were modified by another request. Reload and try again."));
+            }
+            catch
+            {
+                _context.ChangeTracker.Clear();
+                throw;
+            }
+        }
+
+        private async Task<(ApplicationUser? User, Response<string>? Error)> LoadAndLockRoleTargetAsync(
+            Guid userId,
+            bool isRelational)
+        {
+            if (isRelational)
+            {
+                // Acquire a row-level write lock on the target user before reading AspNetUserRoles so
+                // concurrent role replacements on the same account serialize without deadlocking.
+                var locked = await _context.Users
+                    .Where(u => u.Id == userId)
+                    .ExecuteUpdateAsync(s => s.SetProperty(u => u.ConcurrencyStamp, u => u.ConcurrencyStamp));
+                if (locked == 0)
+                    return (null, BadRequest<string>("User not found"));
+            }
+
+            var user = await _userManager.FindByIdAsync(userId.ToString());
+            if (user == null)
+                return (null, BadRequest<string>("User not found"));
+
+            if (isRelational)
+                await _context.Entry(user).ReloadAsync();
+
+            if (user.Status == UserStatus.Deleted)
+                return (null, Conflict<string>("User account has already been deleted."));
+
+            return (user, null);
+        }
+
+        private async Task<Response<string>?> VerifyExpectedRolesAsync(
+            List<string>? expectedRoles,
+            List<string> currentRoles)
+        {
+            if (expectedRoles == null)
+                return null;
+
+            var (resolvedExpectedRoles, expectedRoleError) = await ValidateAndResolveExistingRolesAsync(
+                expectedRoles,
+                "Expected role");
+            if (expectedRoleError != null)
+                return BadRequest<string>(expectedRoleError);
+
+            var currentRoleSet = new HashSet<string>(currentRoles, StringComparer.OrdinalIgnoreCase);
+            if (!currentRoleSet.SetEquals(resolvedExpectedRoles))
+            {
+                return Conflict<string>(
+                    "The user's roles have changed since they were loaded. Reload and try again.");
+            }
+
+            return null;
+        }
+
+        private async Task<Response<string>?> ApplyRoleMutationsAsync(
+            ApplicationUser user,
+            List<string> resolvedRoles,
+            List<string> rolesToAdd,
+            List<string> rolesToRemove)
+        {
             if (rolesToAdd.Any())
             {
                 var addResult = await _userManager.AddToRolesAsync(user, rolesToAdd);
                 if (!addResult.Succeeded)
-                    return BadRequest<string>("Failed to add roles: " + string.Join(", ", addResult.Errors.Select(e => e.Description)));
+                    return ToIdentityFailureResponse("Failed to add roles", addResult);
             }
 
             if (rolesToRemove.Any())
             {
                 var removeResult = await _userManager.RemoveFromRolesAsync(user, rolesToRemove);
                 if (!removeResult.Succeeded)
-                    return BadRequest<string>("Failed to remove roles: " + string.Join(", ", removeResult.Errors.Select(e => e.Description)));
+                    return ToIdentityFailureResponse("Failed to remove roles", removeResult);
             }
 
-            await _userManager.UpdateSecurityStampAsync(user);
+            var stampResult = await _userManager.UpdateSecurityStampAsync(user);
+            if (!stampResult.Succeeded)
+                return ToIdentityFailureResponse("Failed to update user security stamp", stampResult);
 
             var removedModerator = rolesToRemove.Contains(AppRoles.Moderator, StringComparer.OrdinalIgnoreCase);
             var holdsAdmin = resolvedRoles.Contains(AppRoles.Admin, StringComparer.OrdinalIgnoreCase);
@@ -169,19 +331,25 @@ namespace Cocorra.BLL.Services.RolesService
                 await SupportRepository.ReleaseActiveChatsForStaffAsync(_context, user.Id.ToString());
             }
 
-            await _auditLog.RecordAsync(new AuditEntry(
-                AuditActions.UserRolesChanged,
-                actorUserId,
-                user.Id,
-                user.Email,
-                new { added = rolesToAdd, removed = rolesToRemove })
-            {
-                Category = AuditCategories.Roles,
-                EntityType = AuditEntityTypes.User,
-                EntityId = user.Id.ToString()
-            });
+            return null;
+        }
 
-            return Success("User roles updated successfully");
+        private Task<List<string>> LoadUserRoleNamesAsync(Guid userId) =>
+            (from userRole in _context.UserRoles.AsNoTracking()
+             join role in _context.Roles.AsNoTracking() on userRole.RoleId equals role.Id
+             where userRole.UserId == userId && role.Name != null
+             select role.Name!)
+            .ToListAsync();
+
+        private Response<string> ToIdentityFailureResponse(string prefix, IdentityResult result)
+        {
+            var isConcurrencyConflict = result.Errors.Any(e =>
+                string.Equals(e.Code, nameof(IdentityErrorDescriber.ConcurrencyFailure), StringComparison.OrdinalIgnoreCase));
+
+            if (isConcurrencyConflict)
+                return Conflict<string>("The user's roles were modified by another request. Reload and try again.");
+
+            return BadRequest<string>($"{prefix}: {string.Join(", ", result.Errors.Select(e => e.Description))}");
         }
 
         public async Task<Response<List<UserDto>>> GetUsersInRoleAsync(string roleName, Cocorra.DAL.DTOS.AccountFilters? filters = null)
@@ -306,7 +474,8 @@ namespace Cocorra.BLL.Services.RolesService
             foreach (var rawRole in requestedRoles)
             {
                 var role = rawRole?.Trim();
-                if (string.IsNullOrEmpty(role)) continue;
+                if (string.IsNullOrEmpty(role))
+                    return (resolved, "Role names cannot be blank.");
 
                 if (role.Equals(AppRoles.Admin, StringComparison.OrdinalIgnoreCase))
                     return (resolved, adminRefusalMessage);
@@ -317,6 +486,28 @@ namespace Cocorra.BLL.Services.RolesService
 
                 if (seen.Add(roleEntity.Name))
                     resolved.Add(roleEntity.Name);
+            }
+
+            return (resolved, null);
+        }
+
+        private async Task<(HashSet<string> ResolvedRoles, string? ErrorMessage)> ValidateAndResolveExistingRolesAsync(
+            IEnumerable<string> requestedRoles,
+            string roleLabel)
+        {
+            var resolved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var rawRole in requestedRoles)
+            {
+                var role = rawRole?.Trim();
+                if (string.IsNullOrEmpty(role))
+                    return (resolved, $"{roleLabel} names cannot be blank.");
+
+                var roleEntity = await _roleManager.FindByNameAsync(role);
+                if (roleEntity == null || string.IsNullOrEmpty(roleEntity.Name))
+                    return (resolved, $"{roleLabel} '{role}' does not exist in the system.");
+
+                resolved.Add(roleEntity.Name);
             }
 
             return (resolved, null);

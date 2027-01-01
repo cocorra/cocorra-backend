@@ -81,11 +81,14 @@ namespace Cocorra.BLL.Services.AuthServices
             _logger = logger;
         }
 
-        public async Task<Response<object>> RegisterAsync(RegisterDto dto)
+        public async Task<Response<object>> RegisterAsync(RegisterDto dto, DeviceInfoDto? device = null)
         {
             // Model validation already enforces this on the HTTP path; checked again here so no
             // caller can create an under-18 account, and before any voice/photo upload happens.
-            if (dto.Age < AgePolicy.MinimumAge || dto.Age > AgePolicy.MaximumAge)
+            var age = dto.BirthDate is { } birthDate
+                ? AgePolicy.AgeFromBirthDate(birthDate, DateTime.UtcNow)
+                : dto.Age;
+            if (!AgePolicy.IsAllowed(age))
                 return BadRequest<object>(AgePolicy.RangeErrorMessage).WithErrorCode(ErrorCodes.AgeNotAllowed);
 
             string preferredLanguage;
@@ -100,7 +103,8 @@ namespace Cocorra.BLL.Services.AuthServices
             }
 
             var strategy = _context.Database.CreateExecutionStrategy();
-            return await strategy.ExecuteAsync(async () =>
+            Guid? registeredUserId = null;
+            var response = await strategy.ExecuteAsync(async () =>
             {
                 using var transaction = await _context.Database.BeginTransactionAsync();
                 string? voicePathToDelete = null;
@@ -123,17 +127,21 @@ namespace Cocorra.BLL.Services.AuthServices
                         return BadRequest<object>(profilePicturePath).WithErrorCode(UploadErrorCodes.FromUploadResult(profilePicturePath));
                     }
                     profilePicturePathToDelete = profilePicturePath;
+                    var submittedAtUtc = DateTime.UtcNow;
                     var user = new ApplicationUser
                     {
                         UserName = dto.Email,
                         Email = dto.Email,
                         FirstName = dto.FirstName!,
                         LastName = dto.LastName!,
-                        Age = dto.Age,
+                        Age = age,
+                        BirthDate = dto.BirthDate,
                         Status = UserStatus.Pending,
                         VoiceVerificationPath = voicePath,
+                        VoiceVerificationVersion = 1,
+                        VoiceVerificationSubmittedAtUtc = submittedAtUtc,
                         EmailConfirmed = false,
-                        CreatedAt = DateTime.UtcNow,
+                        CreatedAt = submittedAtUtc,
                         ProfilePicturePath = profilePicturePath,
                         PreferredLanguage = preferredLanguage
                     };
@@ -176,6 +184,7 @@ namespace Cocorra.BLL.Services.AuthServices
                     };
 
                     await transaction.CommitAsync();
+                    registeredUserId = user.Id;
 
                     // Send the verification email only AFTER the account is committed. A mail-provider
                     // failure must not roll back the registration; the user can request a new code
@@ -206,6 +215,14 @@ namespace Cocorra.BLL.Services.AuthServices
                     return BadRequest<object>("Registration failed. Please try again.");
                 }
             });
+
+            // Record the device outside the strategy delegate: inside it EF suspends retries
+            // on nested saves, and an error there would run the cleanup that deletes files
+            // for an already-committed registration.
+            if (registeredUserId is { } userId)
+                await _blockedDevicesService.RegisterDeviceAsync(userId, device);
+
+            return response;
         }
 
         public async Task<Response<object>> LoginAsync(LoginDto dto, DeviceInfoDto? device = null)
@@ -489,6 +506,8 @@ namespace Cocorra.BLL.Services.AuthServices
 
             var replacedVoicePath = user.VoiceVerificationPath;
             user.VoiceVerificationPath = newVoicePath;
+            user.VoiceVerificationVersion += 1;
+            user.VoiceVerificationSubmittedAtUtc = DateTime.UtcNow;
             user.Status = UserStatus.Pending;
 
             var result = await _userManager.UpdateAsync(user);
@@ -561,14 +580,15 @@ namespace Cocorra.BLL.Services.AuthServices
                 return BadRequest<AuthModel>("Invalid or expired refresh token.").WithErrorCode(ErrorCodes.InvalidRefreshToken);
             }
 
-            // SECURITY: Prevent banned/locked-out users from silently refreshing tokens.
+            if (user.Status is UserStatus.Banned or UserStatus.Rejected)
+            {
+                await TryClearRefreshTokenAsync(user);
+                return BuildLockoutForbiddenResponse(user);
+            }
+
             if (await _userManager.IsLockedOutAsync(user))
             {
-                // Invalidate the compromised refresh token.
-                user.RefreshToken = null;
-                await _userManager.UpdateAsync(user);
-                return Forbidden<AuthModel>("Account is locked or banned.", new { lockoutEnd = user.LockoutEnd })
-                    .WithErrorCode(LockoutErrorCodeFor(user));
+                return BuildLockoutForbiddenResponse(user);
             }
 
             var (newAccessToken, roles) = await GenerateJwtToken(user);
@@ -576,7 +596,11 @@ namespace Cocorra.BLL.Services.AuthServices
 
             user.RefreshToken = newRefreshToken;
             user.RefreshTokenExpiryTime = DateTime.UtcNow.AddDays(RefreshTokenLifetimeDays);
-            await _userManager.UpdateAsync(user);
+
+            if (!await TryPersistRefreshTokenAsync(user))
+            {
+                return await ResolveRefreshUpdateConflictAsync(user.Id);
+            }
 
             // Refresh is the only auth traffic a long-lived session generates, so this is
             // what keeps LastSeenAt current and catches devices added after the last login.
@@ -594,6 +618,51 @@ namespace Cocorra.BLL.Services.AuthServices
                 UserStatus = user.Status.ToString()
             });
         }
+
+        private async Task TryClearRefreshTokenAsync(ApplicationUser user)
+        {
+            user.RefreshToken = null;
+            try
+            {
+                await _userManager.UpdateAsync(user);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+            }
+        }
+
+        private async Task<bool> TryPersistRefreshTokenAsync(ApplicationUser user)
+        {
+            try
+            {
+                var result = await _userManager.UpdateAsync(user);
+                return result is { Succeeded: true };
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return false;
+            }
+        }
+
+        private async Task<Response<AuthModel>> ResolveRefreshUpdateConflictAsync(Guid userId)
+        {
+            var freshUser = await _context.Users
+                .AsNoTracking()
+                .SingleOrDefaultAsync(u => u.Id == userId);
+
+            if (freshUser != null
+                && (freshUser.Status is UserStatus.Banned or UserStatus.Rejected
+                    || await _userManager.IsLockedOutAsync(freshUser)))
+            {
+                return BuildLockoutForbiddenResponse(freshUser);
+            }
+
+            return Conflict<AuthModel>("Refresh token was already used or the account changed. Please try again.");
+        }
+
+        private Response<AuthModel> BuildLockoutForbiddenResponse(ApplicationUser user) =>
+            Forbidden<AuthModel>("Account is locked or banned.", new { lockoutEnd = user.LockoutEnd })
+                .WithErrorCode(LockoutErrorCodeFor(user));
 
         public async Task<Response<string>> RevokeTokenAsync(Guid userId)
         {
