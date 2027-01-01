@@ -2063,7 +2063,7 @@ public class SupportModerationTests : IDisposable
     }
 
     [Fact]
-    public async Task TakeActionOnReportAsync_BanUser_WhenNotificationWriteFails_UserIsAlreadyBannedAndVoiceFileAlreadyDeleted()
+    public async Task TakeActionOnReportAsync_BanUser_WhenNotificationWriteFails_StillBansDeletesTheVoiceFileAndResolvesTheReport()
     {
         var reporter = await CreateUserWithRoleAsync(AppRoles.User, "reporter");
         var target = await CreateUserWithRoleAsync(AppRoles.User, "notif-fail-target");
@@ -2098,11 +2098,13 @@ public class SupportModerationTests : IDisposable
                 _fileUrls,
                 new ConfigurationBuilder().Build());
 
-            await Assert.ThrowsAsync<InvalidOperationException>(() => service.TakeActionOnReportAsync(
+            var result = await service.TakeActionOnReportAsync(
                 report.Id,
                 new TakeReportActionDto { Action = AdminReportAction.BanUser, Reason = "Severe violation" },
                 Guid.NewGuid(),
-                callerIsAdmin: true));
+                callerIsAdmin: true);
+
+            Assert.True(result.Succeeded);
         }
 
         var persisted = await ReadUserAsync(target.Id);
@@ -2111,6 +2113,7 @@ public class SupportModerationTests : IDisposable
         Assert.Null(persisted.RefreshToken);
         Assert.Null(persisted.VoiceVerificationPath);
         _uploadVoiceMock.Verify(v => v.DeleteVoiceAsync(voicePath, target.Id, "ReportBan"), Times.Once);
+        Assert.Equal(ReportStatus.Resolved, (await ReadReportAsync(report.Id)).StatusCode);
     }
 
     [Fact]

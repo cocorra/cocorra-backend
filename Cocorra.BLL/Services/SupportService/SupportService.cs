@@ -797,10 +797,12 @@ namespace Cocorra.BLL.Services.SupportService
 
                     if (!string.IsNullOrEmpty(banOutcome.VoicePathToDelete))
                     {
-                        await _uploadVoice.DeleteVoiceAsync(banOutcome.VoicePathToDelete, reportedUser.Id, "ReportBan");
+                        await RunAfterBanAsync("voice deletion", reportedUser.Id, () =>
+                            _uploadVoice.DeleteVoiceAsync(banOutcome.VoicePathToDelete, reportedUser.Id, "ReportBan"));
                     }
 
-                    await _supportRepo.ReleaseActiveChatsForStaffAsync(reportedUser.Id.ToString());
+                    await RunAfterBanAsync("support chat release", reportedUser.Id, () =>
+                        _supportRepo.ReleaseActiveChatsForStaffAsync(reportedUser.Id.ToString()));
 
                     report.Status = "Resolved";
                     report.StatusCode = ReportStatus.Resolved;
@@ -812,7 +814,9 @@ namespace Cocorra.BLL.Services.SupportService
                         callerId,
                         reportedUser));
 
-                    await DispatchPostBanNotificationsAsync(reportedUser.Id, report.Id, banOutcome);
+                    await RunAfterBanAsync("in-app notification", reportedUser.Id, () =>
+                        PersistBanNotificationAsync(reportedUser.Id, report.Id, banOutcome.PreferredLanguage));
+                    await RunAfterBanAsync("push", reportedUser.Id, () => SendBanPushAsync(banOutcome));
 
                     return Success($"Action '{dto.Action}' applied successfully.");
 
@@ -938,9 +942,22 @@ namespace Cocorra.BLL.Services.SupportService
             }
         }
 
-        private async Task DispatchPostBanNotificationsAsync(Guid reportedUserId, Guid reportId, ReportBanOutcome banOutcome)
+        private async Task RunAfterBanAsync(string step, Guid reportedUserId, Func<Task> action)
         {
-            var banText = NotificationTexts.PermanentBan(banOutcome.PreferredLanguage);
+            try
+            {
+                await action();
+            }
+            catch (Exception ex)
+            {
+                // The ban is already committed. Failing now would leave its report open and unaudited.
+                _logger.LogError(ex, "Report ban follow-up step {Step} failed for user {UserId}.", step, reportedUserId);
+            }
+        }
+
+        private async Task PersistBanNotificationAsync(Guid reportedUserId, Guid reportId, string preferredLanguage)
+        {
+            var banText = NotificationTexts.PermanentBan(preferredLanguage);
             await _notificationRepo.AddAsync(new Notification
             {
                 UserId = reportedUserId,
@@ -951,7 +968,10 @@ namespace Cocorra.BLL.Services.SupportService
                 CreatedAt = DateTime.UtcNow,
                 IsRead = false
             });
+        }
 
+        private async Task SendBanPushAsync(ReportBanOutcome banOutcome)
+        {
             if (!string.IsNullOrEmpty(banOutcome.FcmTokenToNotify))
             {
                 var data = new Dictionary<string, string>

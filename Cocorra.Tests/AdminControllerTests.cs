@@ -495,6 +495,30 @@ public class AdminControllerTests
     }
 
     [Fact]
+    public async Task BlockDeviceAndEmail_WhenTheAccountIsBannedButDevicesAreNot_ReportsTheFailureAndStillDisconnects()
+    {
+        var bannedUserId = Guid.NewGuid();
+        var controller = CreateController(email: "admin@example.com");
+        var model = new BlockDeviceAndEmailDto { Email = "baduser@example.com", Reason = "Severe policy violation" };
+
+        _adminServiceMock
+            .Setup(s => s.BlockDeviceAndEmailAsync(model, It.IsAny<Guid>()))
+            .ReturnsAsync(new Response<BlockDeviceAndEmailResultDto>
+            {
+                Succeeded = false,
+                StatusCode = HttpStatusCode.Conflict,
+                Data = new BlockDeviceAndEmailResultDto { UserId = bannedUserId, Email = model.Email, AccountBanned = true }
+            });
+
+        var result = await controller.BlockDeviceAndEmail(model);
+
+        Assert.Equal(409, Assert.IsType<ObjectResult>(result).StatusCode);
+        _realTimeNotifierMock.Verify(
+            n => n.ForceLogoutAsync(bannedUserId, "Your account has been banned.", DateTimeOffset.MaxValue),
+            Times.Once);
+    }
+
+    [Fact]
     public async Task BlockDeviceAndEmail_UserNotFound_Propagates404AndDoesNotRevoke()
     {
         var controller = CreateController(email: "admin@example.com");

@@ -578,6 +578,72 @@ public class VoiceReviewServiceTests : IDisposable
         Assert.Equal("Active", audit.ToState);
     }
 
+    [Theory]
+    [InlineData("voice deletion")]
+    [InlineData("in-app notification")]
+    [InlineData("push")]
+    public async Task DecideAsync_WhenAFollowUpStepFailsAfterTheDecisionIsSaved_StillAuditsRevokesAndRunsTheOtherSteps(string failingStep)
+    {
+        var user = await SeedUserAsync("Follow", "Up", "followup@cocorra.test", UserStatus.Pending, AppRoles.User, "voices/followup.m4a", DateTime.UtcNow, fcmToken: "device-token");
+        var failure = new InvalidOperationException($"{failingStep} is down");
+        var deletion = _uploadVoiceMock.Setup(u => u.DeleteVoiceAsync("voices/followup.m4a", user.Id, It.IsAny<string>()));
+        var notification = _notificationRepoMock.Setup(r => r.AddAsync(It.IsAny<Notification>()));
+        var push = _pushServiceMock.Setup(p => p.SendPushNotificationAsync("device-token", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, string>>()));
+        if (failingStep == "voice deletion") deletion.ThrowsAsync(failure); else deletion.Returns(Task.CompletedTask);
+        if (failingStep == "in-app notification") notification.ThrowsAsync(failure); else notification.ReturnsAsync((Notification n) => n);
+        if (failingStep == "push") push.ThrowsAsync(failure); else push.Returns(Task.CompletedTask);
+
+        var (service, scope) = CreateServiceScope();
+        using (scope)
+        {
+            var item = Assert.Single((await service.GetPendingAsync()).Data!);
+            var result = await service.DecideAsync(
+                item.ReviewId,
+                new VoiceReviewDecisionDto { Decision = UserStatus.Rejected, Reason = "Not a real voice" },
+                Guid.NewGuid());
+
+            Assert.True(result.Succeeded);
+            Assert.Equal(user.Id, result.RevokedUserId);
+        }
+
+        Assert.Equal(UserStatus.Rejected, (await ReloadUserAsync(user.Id)).Status);
+        Assert.Equal("Rejected", Assert.Single(await ReadAllAuditLogsAsync()).ToState);
+        _uploadVoiceMock.Verify(u => u.DeleteVoiceAsync("voices/followup.m4a", user.Id, It.IsAny<string>()), Times.Once);
+        _notificationRepoMock.Verify(r => r.AddAsync(It.IsAny<Notification>()), Times.Once);
+        _pushServiceMock.Verify(p => p.SendPushNotificationAsync("device-token", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, string>>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task DecideAsync_WhenTheNotificationRowCannotBeSaved_TheAuditRowIsStillWritten()
+    {
+        var user = await SeedUserAsync("Broken", "Row", "brokenrow@cocorra.test", UserStatus.Pending, AppRoles.User, "voices/brokenrow.m4a", DateTime.UtcNow);
+
+        var (service, scope) = CreateServiceScope();
+        using (scope)
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var realRepository = new NotificationRepository(db);
+            _notificationRepoMock
+                .Setup(r => r.AddAsync(It.IsAny<Notification>()))
+                .Returns((Notification n) =>
+                {
+                    n.UserId = Guid.NewGuid();
+                    return realRepository.AddAsync(n);
+                });
+
+            var item = Assert.Single((await service.GetPendingAsync()).Data!);
+            var result = await service.DecideAsync(
+                item.ReviewId,
+                new VoiceReviewDecisionDto { Decision = UserStatus.Active },
+                Guid.NewGuid());
+
+            Assert.True(result.Succeeded);
+        }
+
+        Assert.Equal(UserStatus.Active, (await ReloadUserAsync(user.Id)).Status);
+        Assert.Equal("Active", Assert.Single(await ReadAllAuditLogsAsync()).ToState);
+    }
+
     [Fact]
     public async Task DecideAsync_TargetPromotedToStaffBeforeDecision_Returns403AndGetVoiceUrlReturns404()
     {
