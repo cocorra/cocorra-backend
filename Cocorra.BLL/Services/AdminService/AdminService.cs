@@ -33,6 +33,8 @@ namespace Cocorra.BLL.Services.AdminService
         private const string UserNotFoundMessage = "User not found";
         private const string AccountDeletedMessage = "User account has already been deleted.";
         private const string ConcurrentModificationMessage = "The user's status was modified by another request.";
+        private const string DevicesNotBlockedMessage =
+            "The account was banned, but its devices could not be blocked. Please try again.";
 
         private readonly record struct UserUpdateOutcome(bool Succeeded, bool IsConcurrencyConflict);
 
@@ -223,18 +225,22 @@ namespace Cocorra.BLL.Services.AdminService
 
             if (!string.IsNullOrEmpty(voicePathToDelete))
             {
-                await _uploadVoice.DeleteVoiceAsync(voicePathToDelete, user.Id, $"StatusChange:{newStatus}");
+                await RunAfterCommitAsync("voice deletion", user.Id, () =>
+                    _uploadVoice.DeleteVoiceAsync(voicePathToDelete, user.Id, $"StatusChange:{newStatus}"));
             }
 
             if (newStatus is UserStatus.Banned or UserStatus.Rejected or UserStatus.Pending or UserStatus.ReRecord)
             {
-                await ReleaseActiveSupportChatsAsync(user.Id);
+                await RunAfterCommitAsync("support chat release", user.Id, () =>
+                    ReleaseActiveSupportChatsAsync(user.Id));
             }
 
             TrackStatusTransitionEvents(user.Id, oldStatus, newStatus, actorUserId, isBulk);
-            await PersistStatusNotificationAsync(user, newStatus);
+            await RunAfterCommitAsync("in-app notification", user.Id, () =>
+                PersistStatusNotificationAsync(user, newStatus));
             await TrySendVerificationEmailAsync(user, newStatus);
-            await DispatchStatusPushAsync(fcmTokenToNotify, user.PreferredLanguage, newStatus, banLockoutEnd);
+            await RunAfterCommitAsync("push", user.Id, () =>
+                DispatchStatusPushAsync(fcmTokenToNotify, user.PreferredLanguage, newStatus, banLockoutEnd));
 
             return new StatusTransitionOutcome(true, oldStatus, newStatus, shouldRevokeSession);
         }
@@ -367,25 +373,25 @@ namespace Cocorra.BLL.Services.AdminService
         {
             if (!string.IsNullOrEmpty(target.VoiceVerificationPath))
             {
-                await RunAfterDecisionAsync("voice deletion", target.UserId, () =>
+                await RunAfterCommitAsync("voice deletion", target.UserId, () =>
                     _uploadVoice.DeleteVoiceAsync(target.VoiceVerificationPath, target.UserId, $"StatusChange:{newStatus}"));
             }
 
             if (newStatus is UserStatus.Rejected or UserStatus.ReRecord)
             {
-                await RunAfterDecisionAsync("support chat release", target.UserId, () =>
+                await RunAfterCommitAsync("support chat release", target.UserId, () =>
                     ReleaseActiveSupportChatsAsync(target.UserId));
             }
 
             TrackStatusTransitionEvents(target.UserId, UserStatus.Pending, newStatus, actorUserId, isBulk: false);
-            await RunAfterDecisionAsync("in-app notification", target.UserId, () =>
+            await RunAfterCommitAsync("in-app notification", target.UserId, () =>
                 PersistStatusNotificationAsync(target.UserId, target.PreferredLanguage, newStatus));
             await TrySendVerificationEmailAsync(target.Email, target.FirstName, target.PreferredLanguage, newStatus);
-            await RunAfterDecisionAsync("push", target.UserId, () =>
+            await RunAfterCommitAsync("push", target.UserId, () =>
                 DispatchStatusPushAsync(target.FcmToken, target.PreferredLanguage, newStatus, banLockoutEnd: null));
         }
 
-        private async Task RunAfterDecisionAsync(string step, Guid userId, Func<Task> action)
+        private async Task RunAfterCommitAsync(string step, Guid userId, Func<Task> action)
         {
             try
             {
@@ -393,9 +399,9 @@ namespace Cocorra.BLL.Services.AdminService
             }
             catch (Exception ex)
             {
-                // The decision is already committed. Failing now would skip its audit entry and the
-                // live disconnect, and a retry would be refused as already decided.
-                _logger.LogError(ex, "Voice review follow-up step {Step} failed for user {UserId}.", step, userId);
+                // The status change is already committed. Failing now would skip its audit entry and
+                // the live disconnect, and a retry would be refused because the status is already set.
+                _logger.LogError(ex, "Status change follow-up step {Step} failed for user {UserId}.", step, userId);
 
                 // Rows this step failed to save would otherwise fail the audit entry's save too.
                 _context.ChangeTracker.Clear();
@@ -861,12 +867,16 @@ namespace Cocorra.BLL.Services.AdminService
 
             if (!string.IsNullOrEmpty(voicePathToDelete))
             {
-                await _uploadVoice.DeleteVoiceAsync(voicePathToDelete, user.Id, "DeviceBlock");
+                await RunAfterCommitAsync("voice deletion", user.Id, () =>
+                    _uploadVoice.DeleteVoiceAsync(voicePathToDelete, user.Id, "DeviceBlock"));
             }
 
-            await ReleaseActiveSupportChatsAsync(user.Id);
+            await RunAfterCommitAsync("support chat release", user.Id, () =>
+                ReleaseActiveSupportChatsAsync(user.Id));
 
-            var devicesBlocked = await _blockedDevicesRepository.BlockAllDevicesForUserAsync(user.Id);
+            int? devicesBlocked = null;
+            await RunAfterCommitAsync("device block", user.Id, async () =>
+                devicesBlocked = await _blockedDevicesRepository.BlockAllDevicesForUserAsync(user.Id));
 
             _eventTracker.Track(
                 EventTypes.UserStatusChanged,
@@ -880,8 +890,9 @@ namespace Cocorra.BLL.Services.AdminService
                     devicesBlocked
                 });
 
+            // The audit trail must not claim a device block that did not happen.
             await RecordAuditAsync(new AuditEntry(
-                AuditActions.UserDeviceAndEmailBlocked,
+                devicesBlocked.HasValue ? AuditActions.UserDeviceAndEmailBlocked : AuditActions.UserStatusChanged,
                 adminId,
                 user.Id,
                 user.Email,
@@ -900,8 +911,15 @@ namespace Cocorra.BLL.Services.AdminService
                 UserId = user.Id,
                 Email = user.Email!,
                 AccountBanned = true,
-                DevicesBlocked = devicesBlocked
+                DevicesBlocked = devicesBlocked ?? 0
             };
+
+            if (!devicesBlocked.HasValue)
+            {
+                var failure = Conflict<BlockDeviceAndEmailResultDto>(DevicesNotBlockedMessage);
+                failure.Data = result;
+                return failure;
+            }
 
             var message = devicesBlocked > 0
                 ? $"Account permanently banned and {devicesBlocked} registered device(s) blocked."

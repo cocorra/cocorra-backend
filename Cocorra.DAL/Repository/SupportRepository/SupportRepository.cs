@@ -339,7 +339,17 @@ namespace Cocorra.DAL.Repository.SupportRepository
                 chat.Status = SupportChatStatus.Pending;
             }
 
-            await dbContext.SaveChangesAsync();
+            try
+            {
+                await dbContext.SaveChangesAsync();
+            }
+            catch
+            {
+                // Chats left modified would make the caller's next, unrelated save fail as well.
+                foreach (var chat in activeChats)
+                    dbContext.Entry(chat).State = EntityState.Detached;
+                throw;
+            }
         }
 
         public async Task<List<SupportChat>> GetPendingChatsAsync(int pageNumber, int pageSize)

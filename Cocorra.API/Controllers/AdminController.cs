@@ -156,16 +156,17 @@ namespace Cocorra.API.Controllers
             }
 
             var result = await _adminService.BlockDeviceAndEmailAsync(model, adminGuid);
-            if (!result.Succeeded)
-                return StatusCode((int)result.StatusCode, result);
 
-            var bannedUserId = result.Data!.UserId;
-            await _realTimeNotifier.ForceLogoutAsync(
-                bannedUserId,
-                SessionTerminationReasons.AccountBanned,
-                DateTimeOffset.MaxValue);
+            // A failed device block still leaves the account banned, so the user must be disconnected.
+            if (result.Data is { AccountBanned: true } banned)
+            {
+                await _realTimeNotifier.ForceLogoutAsync(
+                    banned.UserId,
+                    SessionTerminationReasons.AccountBanned,
+                    DateTimeOffset.MaxValue);
+            }
 
-            return Ok(result);
+            return result.Succeeded ? Ok(result) : StatusCode((int)result.StatusCode, result);
         }
 
         [Authorize(Policy = AuthPolicies.AdminOnly)]
