@@ -56,12 +56,23 @@ namespace Cocorra.BLL.Services.NotificationService
                 ? new("Friend Request Accepted", $"{accepterName} accepted your friend request.")
                 : new("تم قبول طلب الصداقة", $"تم قبول طلب الصداقة الذي أرسلته إلى {accepterName}.");
 
-        public static NotificationText AdminWarning(string? language, string? adminNote = null)
+        public static NotificationText AdminWarning(
+            string? language, string? adminNote = null, WarningStage stage = WarningStage.General)
         {
-            var customText = string.IsNullOrWhiteSpace(adminNote) ? null : adminNote;
-            return SupportedLanguages.IsEnglish(language)
-                ? new("Admin Warning", customText ?? "You have received a warning from the admin team for violating community guidelines.")
-                : new("تحذير من الإدارة", customText ?? "تلقيت تحذيراً من فريق الإدارة بسبب مخالفة إرشادات المجتمع.");
+            var isEnglish = SupportedLanguages.IsEnglish(language);
+            var text = stage switch
+            {
+                WarningStage.Final => isEnglish
+                    ? new NotificationText("Final warning", "This has happened again. If it happens once more, we'll pause your participation for a while.")
+                    : new NotificationText("تنبيه نهائي", "الموضوع اتكرر. لو حصل تاني هنوقف مشاركتك شوية."),
+                WarningStage.FirstInRoom => isEnglish
+                    ? new NotificationText("Warning", "What you said in the room broke our community rules. Please read them again so we can all stay comfortable.")
+                    : new NotificationText("تنبيه", "كلامك في الأوضة خالف قواعد المكان. راجعيها عشان نفضل كلنا مرتاحين."),
+                _ => isEnglish
+                    ? new NotificationText("Admin Warning", "You have received a warning from the admin team for violating community guidelines.")
+                    : new NotificationText("تحذير من الإدارة", "تلقيت تحذيراً من فريق الإدارة بسبب مخالفة إرشادات المجتمع.")
+            };
+            return string.IsNullOrWhiteSpace(adminNote) ? text : text with { Body = adminNote };
         }
 
         public static NotificationText TemporarySuspension(string? language) =>

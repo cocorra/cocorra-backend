@@ -65,6 +65,7 @@ namespace Cocorra.BLL.Services.SupportService
         private readonly ILogger<SupportService> _logger;
         private readonly IPrivateFileUrlIssuer _fileUrls;
         private readonly IAuditLogService? _auditLog;
+        private readonly ReportWarningSender _reportWarnings;
         private readonly string _baseUrl;
 
         public SupportService(
@@ -93,6 +94,7 @@ namespace Cocorra.BLL.Services.SupportService
             _logger = logger;
             _fileUrls = fileUrls;
             _auditLog = auditLog;
+            _reportWarnings = new ReportWarningSender(notificationRepo, pushService, auditLog);
             _baseUrl = configuration["AppSettings:BaseUrl"]?.TrimEnd('/') ?? "";
         }
 
@@ -710,24 +712,7 @@ namespace Cocorra.BLL.Services.SupportService
                     if (report.ReportedUserId == null)
                         return BadRequest<string>("This report has no reported user to warn.");
 
-                    var warningText = NotificationTexts.AdminWarning(reportedUser?.PreferredLanguage, dto.AdminNote);
-                    var warning = new Notification
-                    {
-                        UserId = report.ReportedUserId.Value,
-                        Title = warningText.Title,
-                        Message = warningText.Body,
-                        Type = NotificationType.AdminWarning,
-                        ReferenceId = report.Id,
-                        CreatedAt = DateTime.UtcNow,
-                        IsRead = false
-                    };
-                    await _notificationRepo.AddAsync(warning);
-
-                    if (!string.IsNullOrEmpty(reportedUser?.FcmToken))
-                    {
-                        var data = new Dictionary<string, string> { { "type", "report" }, { "reportId", report.Id.ToString() } };
-                        await _pushService.SendPushNotificationAsync(reportedUser.FcmToken, warning.Title, warning.Message, data);
-                    }
+                    await _reportWarnings.SendAsync(report, reportedUser, dto.AdminNote);
 
                     report.Status = "Resolved";
                     report.StatusCode = ReportStatus.Resolved;

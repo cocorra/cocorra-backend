@@ -35,6 +35,8 @@ namespace Cocorra.DAL.Repository.AuditLogRepository
         /// <summary>Newest first. Expects a query whose filters the caller has already validated.</summary>
         Task<(int TotalCount, List<AuditLog> Items)> GetPagedAsync(AuditLogQueryDto query);
 
+        Task<bool> ExistsForTargetAsync(Guid targetUserId, string action, string toState);
+
         Task<(int TotalCount, List<AuditLog> Items)> GetActorPagedAsync(ActorAuditLogFilter filter);
 
         Task<List<AuditActionStateAggregate>> GetActorSummaryGroupsAsync(

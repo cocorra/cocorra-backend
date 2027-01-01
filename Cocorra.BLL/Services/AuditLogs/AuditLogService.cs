@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using Cocorra.BLL.Base;
 using Cocorra.BLL.Services.SystemLogs;
 using Cocorra.DAL.DTOS.LogsDto;
+using Cocorra.DAL.Enums;
 using Cocorra.DAL.Models;
 using Cocorra.DAL.Repository.AuditLogRepository;
 using Microsoft.AspNetCore.Http;
@@ -78,6 +79,10 @@ namespace Cocorra.BLL.Services.AuditLogs
                     entry.Action, entry.ActorUserId, entry.TargetUserId);
             }
         }
+
+        public Task<bool> HasBeenWarnedAsync(Guid userId) =>
+            _auditLogRepo.ExistsForTargetAsync(
+                userId, AuditActions.ReportActionTaken, nameof(AdminReportAction.WarnUser));
 
         public async Task<Response<IEnumerable<AuditLogDto>>> GetAuditLogsAsync(AuditLogQueryDto query)
         {

@@ -188,6 +188,9 @@ namespace Cocorra.Tests.Helpers
             return Task.CompletedTask;
         }
 
+        public Task<bool> HasBeenWarnedAsync(Guid userId) =>
+            throw new NotSupportedException("Warnings are not part of the text-room test surface.");
+
         public Task<Response<IEnumerable<AuditLogDto>>> GetAuditLogsAsync(AuditLogQueryDto query) =>
             throw new NotSupportedException("Audit reads are not part of the text-room test surface.");
     }
