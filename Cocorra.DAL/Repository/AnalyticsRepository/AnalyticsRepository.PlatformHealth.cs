@@ -1,5 +1,6 @@
 using Cocorra.DAL.AppMetaData;
 using Cocorra.DAL.DTOS.AnalyticsDto;
+using Cocorra.DAL.Repository.RoomRepository;
 using Cocorra.DAL.Time;
 using Microsoft.EntityFrameworkCore;
 
@@ -8,10 +9,14 @@ namespace Cocorra.DAL.Repository.AnalyticsRepository
     /// <summary>
     /// A-1 — Platform Health, the dashboard's landing view.
     ///
-    /// Reads RM-1 (<c>DailyPlatformMetrics</c>) exclusively. Deliberately not a live query over
-    /// raw events: the point of this view is a period-over-period comparison, and the raw store
-    /// is capped at 180 days while the read models are retained indefinitely. Reading raw events
-    /// here would give the landing page a shorter memory than every page it links to.
+    /// Reads RM-1 (<c>DailyPlatformMetrics</c>), never raw events: the point of this view is a
+    /// period-over-period comparison, and the raw store is capped at 180 days while the read
+    /// models are retained indefinitely. Reading raw events here would give the landing page a
+    /// shorter memory than every page it links to.
+    ///
+    /// People are the exception. RM-1 holds how many different people came each day, and those
+    /// cannot be added up: someone who came on three days would count three times. So M-100 and
+    /// M-101 count distinct people over <c>RoomParticipants</c>, which is also never purged.
     ///
     /// The corollary is that this endpoint returns nothing until aggregation has run, and it says
     /// so via <c>readModelsPopulated</c> rather than returning zeros.
@@ -80,29 +85,20 @@ namespace Cocorra.DAL.Repository.AnalyticsRepository
             double? Sum(List<Models.Analytics.DailyPlatformMetrics> rows, Func<Models.Analytics.DailyPlatformMetrics, double> selector)
                 => rows.Count == 0 ? null : rows.Sum(selector);
 
-            // Speaking conversion is a RATIO, so it must be recomputed from summed numerator and
-            // denominator over the window. Averaging the daily percentages would weight a quiet
-            // Tuesday equally with a busy Saturday and produce a number matching no real period.
-            double? Conversion(List<Models.Analytics.DailyPlatformMetrics> rows)
-            {
-                if (rows.Count == 0) return null;
-                var joiners = rows.Sum(r => r.DistinctJoiningUsers);
-                if (joiners == 0) return null;
-                return Math.Round((double)rows.Sum(r => r.DistinctSpeakingUsers) / joiners * 100, 2);
-            }
+            var currentPeople = haveCurrent ? await CountPeopleAsync(fromDate, toDate) : null;
+            var previousPeople = havePrevious ? await CountPeopleAsync(prevFromDate, prevToDate) : null;
 
             var metrics = new List<PlatformHealthMetricDto>
             {
                 BuildMetric(
                     "M-100", "Weekly Participating Users", "count",
-                    Sum(current, r => r.DistinctJoiningUsers),
-                    havePrevious ? Sum(previous, r => r.DistinctJoiningUsers) : null,
+                    currentPeople?.Guests, previousPeople?.Guests,
                     haveCurrent, gapReason, result.DataAvailableFromUtc,
                     Router.AnalyticsRouting.Participation),
 
                 BuildMetric(
                     "M-101", "Speaking Conversion Rate", "percent",
-                    Conversion(current), havePrevious ? Conversion(previous) : null,
+                    currentPeople?.SpeakingPercent, previousPeople?.SpeakingPercent,
                     haveCurrent, gapReason, result.DataAvailableFromUtc,
                     Router.AnalyticsRouting.StageFunnel),
 
@@ -141,6 +137,27 @@ namespace Cocorra.DAL.Repository.AnalyticsRepository
 
             result.Metrics = metrics;
             return result;
+        }
+
+        private async Task<WindowPeople> CountPeopleAsync(DateOnly fromDate, DateOnly toDate)
+        {
+            var fromUtc = CairoTime.StartOfDayUtc(fromDate);
+            var untilUtc = CairoTime.StartOfDayUtc(toDate.AddDays(1));
+            var guests = _context.RoomParticipants
+                .AsNoTracking()
+                .WhoEnteredAsGuests()
+                .Where(p => p.JoinedAt >= fromUtc && p.JoinedAt < untilUtc);
+
+            return new WindowPeople(
+                Guests: await guests.Select(p => p.UserId).Distinct().CountAsync(),
+                Speakers: await guests.WhoSpoke().Select(p => p.UserId).Distinct().CountAsync());
+        }
+
+        private sealed record WindowPeople(int Guests, int Speakers)
+        {
+            /// <summary>Null without guests: 0% would claim that listeners chose not to speak.</summary>
+            public double? SpeakingPercent =>
+                Guests == 0 ? null : Math.Round((double)Speakers / Guests * 100, 2);
         }
 
         private static PlatformHealthMetricDto BuildMetric(

@@ -48,20 +48,20 @@
 
 | | |
 |---|---|
-| **Definition** | Distinct non-host users who joined at least one live room in the window |
-| **Population** | Users with a `room_joined` event in the window |
-| **Formula** | `COUNT(DISTINCT UserId) WHERE EventType='room_joined' AND UserId != Room.HostId` |
-| **Data source** | RM-1 `DailyPlatformMetrics.DistinctJoiningUsers` |
+| **Definition** | Distinct users who entered at least one voice room as a guest in the window. Someone who comes on several days counts once |
+| **Population** | `RoomParticipants` rows whose first entry (`JoinedAt`) falls in the window |
+| **Formula** | `COUNT(DISTINCT UserId) WHERE UserId != Room.HostId AND Status NOT IN (PendingApproval, Rejected)` |
+| **Data source** | `RoomParticipants`. RM-1 `DailyPlatformMetrics` only decides whether a period was measured: its daily distinct counts cannot be added up |
 | **Endpoints** | `GET /Analytics/Platform/Health`, `GET /Analytics/Decisions` |
-| **Historical reliability** | HISTORICALLY ACCURATE within raw retention; indefinite once read models accumulate |
-| **Exclusions** | Room host joining own room; anonymous joins |
-| **Limitations** | Bounded by 180-day raw retention unless aggregated. Counts attendance, not conversation — read beside M-101 |
+| **Historical reliability** | HISTORICALLY ACCURATE TO DAY ONE for any period RM-1 covers |
+| **Exclusions** | Room host joining own room; private-room requests that are waiting or were declined; text rooms |
+| **Limitations** | A private-room request the host never answered is stored as an ordinary exit when the room ends, so it is counted from then on. A return to the same room in a later window does not count again. Counts attendance, not conversation — read beside M-101 |
 | **Trust** | **VERIFIED** |
 | **Decision supported** | Is Cocorra delivering more value than last week, and which input constrained it? |
 
 **Note on availability**: until this phase, M-100 was reachable **only** through `/Analytics/Decisions`, which must not be relied on until that endpoint reports `hasBaseline: true`. The declared north star was therefore unreadable on any page anyone could trust. `A-1` fixes that.
 
-**Baseline**: M-100 comes from RM-1, whose participation fields derive from `RoomParticipants`, not from `room_joined` events — so the backfill reconstructs it to the platform's first day. **This metric does not wait for Stage B or Stage C.** See `28-production-analytics-activation.md` §5.
+**Baseline**: M-100 is counted from `RoomParticipants`, not from `room_joined` events, and the backfill reconstructs the RM-1 rows that mark a period as measured — so it reaches the platform's first day. **This metric does not wait for Stage B or Stage C.** See `28-production-analytics-activation.md` §5.
 
 ---
 
@@ -69,18 +69,18 @@
 
 | | |
 |---|---|
-| **Definition** | Share of non-host joiners who activated a microphone |
+| **Definition** | Share of the people who took part (listeners and speakers together) who opened the microphone |
 | **Population** | Distinct non-host joiners in the window |
 | **Formula** | `COUNT(DISTINCT NonHostMicActivators) / COUNT(DISTINCT NonHostJoiners) * 100` |
-| **Data source** | `UserEvents` (`mic_activated`), RM-1 |
-| **Endpoints** | `/Analytics/Participation`, `/Analytics/Participation/ActiveVsPassive`, `/Analytics/Platform/Health` |
+| **Data source** | `UserEvents` (`mic_activated`) on the Participation endpoints; `RoomParticipants.TotalSpokenSeconds > 0` on Platform Health and Decisions |
+| **Endpoints** | `/Analytics/Participation`, `/Analytics/Participation/ActiveVsPassive`, `/Analytics/Platform/Health`, `/Analytics/Decisions` |
 | **Historical reliability** | HISTORICALLY ACCURATE |
 | **Exclusions** | Room host, from numerator **and** denominator |
 | **Limitations** | Derived from `mic_activated`, which fires on an unmute transition, so a participant who never mutes is counted once |
 | **Trust** | **VERIFIED** |
 | **Decision supported** | Is attendance becoming participation? |
 
-**On the multi-day window**: the rate is recomputed from summed numerator and denominator, never averaged across daily percentages. Averaging would weight a quiet Tuesday equally with a busy Saturday and produce a figure matching no real period.
+**On the multi-day window**: both halves are distinct people over the whole window. Daily percentages are never averaged, which would weight a quiet Tuesday equally with a busy Saturday, and daily counts are never summed, which would count a person once per day she came.
 
 ---
 
@@ -111,10 +111,10 @@
 | **Population** | `Rooms.HostId` |
 | **Formula** | `COUNT(DISTINCT Rooms.HostId) GROUP BY period(Rooms.CreatedAt)` |
 | **Data source** | `Rooms`, RM-3 `DailyHostMetrics` |
-| **Endpoints** | `GET /Analytics/Supply/Health`, `GET /Analytics/Platform/Health` |
+| **Endpoints** | `GET /Analytics/Supply/Health`, `GET /Analytics/Platform/Health`, `GET /Analytics/Decisions` |
 | **Historical reliability** | **HISTORICALLY ACCURATE TO DAY ONE** — `Rooms` is relational and never purged |
 | **Exclusions** | Hosts with no room in the period — absence is the signal |
-| **Limitations** | Counts hosts who *created* a room, not who ran a good one. On `/Analytics/Platform/Health` the multi-day figure is the **MAX of daily distincts**, a lower bound: summing would double-count a host active on two days |
+| **Limitations** | Counts hosts who *created* a room, not who ran a good one. On `/Analytics/Platform/Health` the multi-day figure is the **MAX of daily distincts**, a lower bound: summing would double-count a host active on two days. `/Analytics/Decisions` counts each host once per Cairo week |
 | **Trust** | **VERIFIED** |
 | **Decision supported** | Recruit more coaches, or help existing coaches run better rooms? |
 

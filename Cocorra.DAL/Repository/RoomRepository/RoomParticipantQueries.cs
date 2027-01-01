@@ -15,4 +15,11 @@ public static class RoomParticipantQueries
         participants.Where(p => p.UserId != p.Room!.HostId
                              && p.Status != ParticipantStatus.PendingApproval
                              && p.Status != ParticipantStatus.Rejected);
+
+    /// <summary>
+    /// Opened the microphone at least once. Read from the participant row because raw mic events
+    /// are deleted after 180 days, which would empty every older week.
+    /// </summary>
+    public static IQueryable<RoomParticipant> WhoSpoke(this IQueryable<RoomParticipant> participants) =>
+        participants.Where(p => p.TotalSpokenSeconds > 0);
 }

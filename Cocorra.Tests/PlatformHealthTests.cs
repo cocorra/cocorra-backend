@@ -6,6 +6,7 @@ using Cocorra.DAL.DTOS.AnalyticsDto;
 using Cocorra.DAL.Models.Analytics;
 using Cocorra.DAL.Repository.AnalyticsRepository;
 using Cocorra.DAL.Time;
+using Cocorra.Tests.Helpers;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -57,6 +58,14 @@ namespace Cocorra.Tests
                 VoiceVerificationsApproved = activations,
                 NewRegistrations = registrations
             });
+            db.SaveChanges();
+        }
+
+        private void AddGuests(DateTime date, int guests, int speakers = 0)
+        {
+            using var scope = _serviceProvider.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            new RoomAttendance(db).AddFullRoom(date.AddHours(12), guests, speakers);
             db.SaveChanges();
         }
 
@@ -114,7 +123,6 @@ namespace Cocorra.Tests
 
             var result = await RunAsync(_today.AddDays(-2), _today.AddDays(-1), compare: false);
 
-            Assert.Equal(30, Metric(result, "M-100").Value);
             Assert.Equal(10, Metric(result, "M-205").Value);
             Assert.Equal(3, Metric(result, "M-508").Value);
             Assert.Equal(16, Metric(result, "M-501").Value);
@@ -128,7 +136,9 @@ namespace Cocorra.Tests
             // Day 1: 10 joiners, 5 speakers → 50%. Day 2: 90 joiners, 9 speakers → 10%.
             // Averaging the daily rates gives 30%. The correct window figure is 14/100 = 14%.
             AddDay(_today.AddDays(-2), 10, 5, 1, 1, 0, 0);
+            AddGuests(_today.AddDays(-2), guests: 10, speakers: 5);
             AddDay(_today.AddDays(-1), 90, 9, 1, 1, 0, 0);
+            AddGuests(_today.AddDays(-1), guests: 90, speakers: 9);
 
             var result = await RunAsync(_today.AddDays(-2), _today.AddDays(-1), compare: false);
 
@@ -153,12 +163,11 @@ namespace Cocorra.Tests
             var from = _today.AddDays(-3);
             var to = _today.AddDays(-1);
 
-            AddDay(_today.AddDays(-6), 5, 0, 1, 1, 0, 0);
-            AddDay(_today.AddDays(-5), 5, 0, 1, 1, 0, 0);
-            AddDay(_today.AddDays(-4), 10, 0, 1, 1, 0, 0);
-            AddDay(from, 20, 0, 1, 1, 0, 0);
-            AddDay(_today.AddDays(-2), 20, 0, 1, 1, 0, 0);
-            AddDay(to, 20, 0, 1, 1, 0, 0);
+            foreach (var (daysAgo, guests) in new[] { (6, 5), (5, 5), (4, 10), (3, 20), (2, 20), (1, 20) })
+            {
+                AddDay(_today.AddDays(-daysAgo), guests, 0, 1, 1, 0, 0);
+                AddGuests(_today.AddDays(-daysAgo), guests);
+            }
 
             var result = await RunAsync(from, to);
             var wpu = Metric(result, "M-100");
@@ -180,6 +189,7 @@ namespace Cocorra.Tests
 
             AddDay(_today.AddDays(-2), joiners: 0, speakers: 0, hosts: 0, roomsLive: 0, activations: 0, registrations: 0);
             AddDay(from, joiners: 25, speakers: 0, hosts: 1, roomsLive: 1, activations: 0, registrations: 0);
+            AddGuests(from, guests: 25);
 
             var wpu = Metric(await RunAsync(from, from), "M-100");
 
