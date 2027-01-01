@@ -18,6 +18,8 @@ using Cocorra.DAL.Repository.UserRepository;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -47,6 +49,7 @@ namespace Cocorra.BLL.Services.AdminService
         private readonly INotificationRepository _notificationRepo;
         private readonly IAuditLogService? _auditLog;
         private readonly IPrivateFileUrlIssuer _fileUrls;
+        private readonly ILogger<AdminService> _logger;
 
         public AdminService(
             UserManager<ApplicationUser> userManager,
@@ -60,7 +63,8 @@ namespace Cocorra.BLL.Services.AdminService
             AppDbContext context,
             INotificationRepository notificationRepo,
             IPrivateFileUrlIssuer fileUrls,
-            IAuditLogService? auditLog = null)
+            IAuditLogService? auditLog = null,
+            ILogger<AdminService>? logger = null)
         {
             _blockedDevicesRepository = blockedDevicesRepository;
             _userManager = userManager;
@@ -75,6 +79,7 @@ namespace Cocorra.BLL.Services.AdminService
             _notificationRepo = notificationRepo;
             _auditLog = auditLog;
             _fileUrls = fileUrls;
+            _logger = logger ?? NullLogger<AdminService>.Instance;
         }
 
         private Task RecordAuditAsync(AuditEntry entry) =>
@@ -362,18 +367,39 @@ namespace Cocorra.BLL.Services.AdminService
         {
             if (!string.IsNullOrEmpty(target.VoiceVerificationPath))
             {
-                await _uploadVoice.DeleteVoiceAsync(target.VoiceVerificationPath, target.UserId, $"StatusChange:{newStatus}");
+                await RunAfterDecisionAsync("voice deletion", target.UserId, () =>
+                    _uploadVoice.DeleteVoiceAsync(target.VoiceVerificationPath, target.UserId, $"StatusChange:{newStatus}"));
             }
 
             if (newStatus is UserStatus.Rejected or UserStatus.ReRecord)
             {
-                await ReleaseActiveSupportChatsAsync(target.UserId);
+                await RunAfterDecisionAsync("support chat release", target.UserId, () =>
+                    ReleaseActiveSupportChatsAsync(target.UserId));
             }
 
             TrackStatusTransitionEvents(target.UserId, UserStatus.Pending, newStatus, actorUserId, isBulk: false);
-            await PersistStatusNotificationAsync(target.UserId, target.PreferredLanguage, newStatus);
+            await RunAfterDecisionAsync("in-app notification", target.UserId, () =>
+                PersistStatusNotificationAsync(target.UserId, target.PreferredLanguage, newStatus));
             await TrySendVerificationEmailAsync(target.Email, target.FirstName, target.PreferredLanguage, newStatus);
-            await DispatchStatusPushAsync(target.FcmToken, target.PreferredLanguage, newStatus, banLockoutEnd: null);
+            await RunAfterDecisionAsync("push", target.UserId, () =>
+                DispatchStatusPushAsync(target.FcmToken, target.PreferredLanguage, newStatus, banLockoutEnd: null));
+        }
+
+        private async Task RunAfterDecisionAsync(string step, Guid userId, Func<Task> action)
+        {
+            try
+            {
+                await action();
+            }
+            catch (Exception ex)
+            {
+                // The decision is already committed. Failing now would skip its audit entry and the
+                // live disconnect, and a retry would be refused as already decided.
+                _logger.LogError(ex, "Voice review follow-up step {Step} failed for user {UserId}.", step, userId);
+
+                // Rows this step failed to save would otherwise fail the audit entry's save too.
+                _context.ChangeTracker.Clear();
+            }
         }
 
         private void DetachTrackedUser(Guid userId)
