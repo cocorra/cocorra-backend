@@ -33,8 +33,8 @@ using Xunit;
 namespace Cocorra.Tests;
 
 /// <summary>
-/// A ban is saved before its follow-up steps run, so a failing step must not hide the ban from the
-/// audit trail or keep the banned user connected. Database failures are produced by SQLite triggers,
+/// A ban or suspension is saved before its follow-up steps run, so a failing step must not hide it
+/// from the audit trail, leave its report open or keep the user connected. Database failures are produced by SQLite triggers,
 /// so the rows a failed step leaves behind in the shared context are the real ones.
 /// </summary>
 public sealed class BanFollowUpFailureTests : IDisposable
@@ -180,10 +180,11 @@ public sealed class BanFollowUpFailureTests : IDisposable
         var reportId = await SeedReportAsync(user.Id);
         await ExecuteSqlAsync(failure);
 
-        var result = await BanFromReportAsync(reportId);
+        var result = await TakeReportActionAsync(reportId, AdminReportAction.BanUser);
 
         Assert.True(result.Succeeded);
-        await AssertReportBanCompletedAsync(user, reportId);
+        Assert.Equal(UserStatus.Banned, (await ReloadAsync(user.Id)).Status);
+        await AssertReportClosedAndUserDisconnectedAsync(user, reportId);
         VerifyPushedOnceTo(user);
     }
 
@@ -194,17 +195,55 @@ public sealed class BanFollowUpFailureTests : IDisposable
         var reportId = await SeedReportAsync(user.Id);
         FailVoiceStorageAndPush();
 
-        var result = await BanFromReportAsync(reportId);
+        var result = await TakeReportActionAsync(reportId, AdminReportAction.BanUser);
 
         Assert.True(result.Succeeded);
-        await AssertReportBanCompletedAsync(user, reportId);
+        Assert.Equal(UserStatus.Banned, (await ReloadAsync(user.Id)).Status);
+        await AssertReportClosedAndUserDisconnectedAsync(user, reportId);
         Assert.Equal(1, await CountNotificationsAsync(user.Id));
         Assert.Equal(SupportChatStatus.Pending, await ReadChatStatusAsync());
     }
 
-    private async Task AssertReportBanCompletedAsync(ApplicationUser user, Guid reportId)
+    [Fact]
+    public async Task ReportSuspension_WhenTheNotificationCannotBeSaved_StillResolvesAuditsDisconnectsAndPushes()
     {
-        Assert.Equal(UserStatus.Banned, (await ReloadAsync(user.Id)).Status);
+        var user = await SeedMemberAsync();
+        var reportId = await SeedReportAsync(user.Id);
+        await ExecuteSqlAsync(FailNotificationInsert);
+
+        var result = await TakeReportActionAsync(reportId, AdminReportAction.Mute24h);
+
+        Assert.True(result.Succeeded);
+        await AssertSuspendedForADayAsync(user.Id);
+        await AssertReportClosedAndUserDisconnectedAsync(user, reportId);
+        VerifyPushedOnceTo(user);
+    }
+
+    [Fact]
+    public async Task ReportSuspension_WhenPushIsDown_StillResolvesAuditsAndNotifies()
+    {
+        var user = await SeedMemberAsync();
+        var reportId = await SeedReportAsync(user.Id);
+        FailVoiceStorageAndPush();
+
+        var result = await TakeReportActionAsync(reportId, AdminReportAction.Mute24h);
+
+        Assert.True(result.Succeeded);
+        await AssertSuspendedForADayAsync(user.Id);
+        await AssertReportClosedAndUserDisconnectedAsync(user, reportId);
+        Assert.Equal(1, await CountNotificationsAsync(user.Id));
+    }
+
+    private async Task AssertSuspendedForADayAsync(Guid userId)
+    {
+        var user = await ReloadAsync(userId);
+        Assert.Equal(UserStatus.Active, user.Status);
+        Assert.True(user.LockoutEnabled);
+        Assert.InRange(user.LockoutEnd!.Value, DateTimeOffset.UtcNow.AddHours(23), DateTimeOffset.UtcNow.AddHours(24));
+    }
+
+    private async Task AssertReportClosedAndUserDisconnectedAsync(ApplicationUser user, Guid reportId)
+    {
         using var scope = _services.CreateScope();
         var report = await Db(scope).Reports.AsNoTracking().SingleAsync(r => r.Id == reportId);
         Assert.Equal(ReportStatus.Resolved, report.StatusCode);
@@ -227,12 +266,12 @@ public sealed class BanFollowUpFailureTests : IDisposable
             new BlockDeviceAndEmailDto { Email = email, Reason = "Ban evasion" }, Guid.NewGuid());
     }
 
-    private async Task<Response<string>> BanFromReportAsync(Guid reportId)
+    private async Task<Response<string>> TakeReportActionAsync(Guid reportId, AdminReportAction action)
     {
         using var scope = _services.CreateScope();
         return await CreateSupportService(scope).TakeActionOnReportAsync(
             reportId,
-            new TakeReportActionDto { Action = AdminReportAction.BanUser, Reason = "Confirmed harassment" },
+            new TakeReportActionDto { Action = action, Reason = "Confirmed harassment" },
             Guid.NewGuid(),
             callerIsAdmin: true);
     }

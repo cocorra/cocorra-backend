@@ -119,7 +119,7 @@ public class RoomShareLinkService : PrivateRoomServiceBase, IRoomShareLinkServic
             CategoryNameAr = categoryDisplay.CategoryNameAr,
             CategoryNameEn = categoryDisplay.CategoryNameEn,
             HostId = room.HostId,
-            HostName = RoomPresentation.ResolveFullName(room.Host),
+            HostName = UserDisplayName.ForMembers(room.Host),
             CoverImageUrl = RoomPresentation.BuildMediaUrl(_mediaBaseUrl, room.ImagePath),
             Status = room.Status,
             ScheduledAt = room.StartDate,

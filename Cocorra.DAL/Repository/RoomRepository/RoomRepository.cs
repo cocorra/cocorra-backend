@@ -298,7 +298,7 @@ namespace Cocorra.DAL.Repository.RoomRepository
             return rooms;
         }
 
-        // Mirrors RoomService.ResolveDisplayNameOrNull so Host search and sort follow the name the
+        // Mirrors UserDisplayName.ForStaff so Host search and sort follow the name the
         // dashboard shows: staff-created hosts often have blank names and display their UserName.
         private static readonly Expression<Func<ApplicationUser, string>> HostDisplayNameLower = u =>
             (u.FirstName + " " + u.LastName).Trim() != ""
@@ -465,9 +465,7 @@ namespace Cocorra.DAL.Repository.RoomRepository
                         participant.TotalSpokenSeconds,
                         participant.LastUnmutedAt,
                         FirstName = user != null ? user.FirstName : null,
-                        LastName = user != null ? user.LastName : null,
-                        UserName = user != null ? user.UserName : null,
-                        Email = user != null ? user.Email : null
+                        LastName = user != null ? user.LastName : null
                     })
                 .ToListAsync(ct);
 
@@ -481,9 +479,7 @@ namespace Cocorra.DAL.Repository.RoomRepository
                     row.TotalSpokenSeconds,
                     row.LastUnmutedAt!.Value,
                     row.FirstName,
-                    row.LastName,
-                    row.UserName,
-                    row.Email))
+                    row.LastName))
                 .ToList();
         }
 

@@ -73,7 +73,7 @@ public class RoomJoinRequestService : PrivateRoomServiceBase, IRoomJoinRequestSe
             .Select(p => new RoomJoinRequestDto
             {
                 UserId = p.UserId,
-                Name = RoomPresentation.ResolveFullName(p.User, fallback: "User"),
+                Name = UserDisplayName.ForMembers(p.User),
                 ProfilePicture = RoomPresentation.BuildMediaUrl(_mediaBaseUrl, p.User?.ProfilePicturePath),
                 RequestedAt = p.JoinedAt
             })
@@ -233,7 +233,7 @@ public class RoomJoinRequestService : PrivateRoomServiceBase, IRoomJoinRequestSe
             AuditActions.RoomUserApproved,
             callerId,
             userId,
-            RoomPresentation.ResolveFullName(admittedUser, userId.ToString()),
+            UserDisplayName.ForStaff(admittedUser, userId.ToString()),
             new { title = room.RoomTitle, isPrivate = true })
         {
             Category = AuditCategories.Room,
@@ -256,7 +256,7 @@ public class RoomJoinRequestService : PrivateRoomServiceBase, IRoomJoinRequestSe
             AuditActions.RoomJoinRequestRejected,
             callerId,
             userId,
-            RoomPresentation.ResolveFullName(declinedUser, userId.ToString()),
+            UserDisplayName.ForStaff(declinedUser, userId.ToString()),
             new { title = room.RoomTitle, isPrivate = true })
         {
             Category = AuditCategories.Room,

@@ -13,7 +13,7 @@ using Microsoft.Extensions.Options;
 
 namespace Cocorra.Tests;
 
-public class LiveKitServiceTests
+public partial class LiveKitServiceTests
 {
     private readonly LiveKitSettings _settings = new()
     {

@@ -52,14 +52,8 @@ public partial class RoomHub
             RoomId = roomGuid,
             MessageId = messageGuid,
             UserId = userId,
-            Name = ChatNameOf(participant),
+            Name = UserDisplayName.ForMembers(participant.User),
             Reaction = reaction
         });
-    }
-
-    private static string ChatNameOf(RoomParticipant participant)
-    {
-        var name = $"{participant.User?.FirstName} {participant.User?.LastName}".Trim();
-        return string.IsNullOrEmpty(name) ? "Unknown" : name;
     }
 }
