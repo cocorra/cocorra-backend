@@ -54,6 +54,12 @@ namespace Cocorra.BLL.Services.SupportService
             Guid CallerId,
             ApplicationUser? ReportedUser);
 
+        private readonly record struct AccountLockedNotice(
+            Guid UserId,
+            NotificationText Text,
+            string? FcmToken,
+            DateTimeOffset LockoutEnd);
+
         private readonly ISupportRepository _supportRepo;
         private readonly IUploadImage _uploadImage;
         private readonly IUploadVoice _uploadVoice;
@@ -746,39 +752,15 @@ namespace Cocorra.BLL.Services.SupportService
                         "Your account has been temporarily suspended for 24 hours.",
                         muteLockoutEnd);
 
-                    var muteText = NotificationTexts.TemporarySuspension(reportedUser.PreferredLanguage);
-                    var muteNotification = new Notification
-                    {
-                        UserId = report.ReportedUserId.Value,
-                        Title = muteText.Title,
-                        Message = muteText.Body,
-                        Type = NotificationType.AdminWarning,
-                        ReferenceId = report.Id,
-                        CreatedAt = DateTime.UtcNow,
-                        IsRead = false
-                    };
-                    await _notificationRepo.AddAsync(muteNotification);
+                    await ResolveReportAndNotifyAsync(
+                        new ReportFinalizationRequest(report, oldStatus, dto, normalizedReason, callerId, reportedUser),
+                        new AccountLockedNotice(
+                            reportedUser.Id,
+                            NotificationTexts.TemporarySuspension(reportedUser.PreferredLanguage),
+                            reportedUser.FcmToken,
+                            muteLockoutEnd));
 
-                    if (!string.IsNullOrEmpty(reportedUser.FcmToken))
-                    {
-                        // Data-only, per the account_locked contract: empty title and body are
-                        // what stop Firebase attaching a Notification object, so the app handles
-                        // the redirect to BannedScreen itself instead of the OS showing a pop-up.
-                        // lockout_end is how the app tells a 24h mute from a permanent ban now
-                        // that there is no body to read it from; muteNotification is still
-                        // persisted, so the wording survives in the notifications list.
-                        var data = new Dictionary<string, string>
-                        {
-                            { "type", "account_locked" },
-                            { "lockout_end", muteLockoutEnd.UtcDateTime.ToString("O") }
-                        };
-                        await _pushService.SendPushNotificationAsync(
-                            reportedUser.FcmToken, "", "", data);
-                    }
-
-                    report.Status = "Resolved";
-                    report.StatusCode = ReportStatus.Resolved;
-                    break;
+                    return Success($"Action '{dto.Action}' applied successfully.");
 
                 case AdminReportAction.BanUser:
                     if (report.ReportedUserId == null)
@@ -797,26 +779,20 @@ namespace Cocorra.BLL.Services.SupportService
 
                     if (!string.IsNullOrEmpty(banOutcome.VoicePathToDelete))
                     {
-                        await RunAfterBanAsync("voice deletion", reportedUser.Id, () =>
+                        await RunAfterSanctionAsync("voice deletion", reportedUser.Id, () =>
                             _uploadVoice.DeleteVoiceAsync(banOutcome.VoicePathToDelete, reportedUser.Id, "ReportBan"));
                     }
 
-                    await RunAfterBanAsync("support chat release", reportedUser.Id, () =>
+                    await RunAfterSanctionAsync("support chat release", reportedUser.Id, () =>
                         _supportRepo.ReleaseActiveChatsForStaffAsync(reportedUser.Id.ToString()));
 
-                    report.Status = "Resolved";
-                    report.StatusCode = ReportStatus.Resolved;
-                    await FinalizeReportActionAsync(new ReportFinalizationRequest(
-                        report,
-                        oldStatus,
-                        dto,
-                        normalizedReason,
-                        callerId,
-                        reportedUser));
-
-                    await RunAfterBanAsync("in-app notification", reportedUser.Id, () =>
-                        PersistBanNotificationAsync(reportedUser.Id, report.Id, banOutcome.PreferredLanguage));
-                    await RunAfterBanAsync("push", reportedUser.Id, () => SendBanPushAsync(banOutcome));
+                    await ResolveReportAndNotifyAsync(
+                        new ReportFinalizationRequest(report, oldStatus, dto, normalizedReason, callerId, reportedUser),
+                        new AccountLockedNotice(
+                            reportedUser.Id,
+                            NotificationTexts.PermanentBan(banOutcome.PreferredLanguage),
+                            banOutcome.FcmTokenToNotify,
+                            banOutcome.LockoutEnd));
 
                     return Success($"Action '{dto.Action}' applied successfully.");
 
@@ -942,7 +918,29 @@ namespace Cocorra.BLL.Services.SupportService
             }
         }
 
-        private async Task RunAfterBanAsync(string step, Guid reportedUserId, Func<Task> action)
+        // The report is closed first so that a failed notification cannot leave it open and unaudited.
+        private async Task ResolveReportAndNotifyAsync(ReportFinalizationRequest finalization, AccountLockedNotice notice)
+        {
+            var report = finalization.Report;
+            report.Status = "Resolved";
+            report.StatusCode = ReportStatus.Resolved;
+            await FinalizeReportActionAsync(finalization);
+
+            await RunAfterSanctionAsync("in-app notification", notice.UserId, () =>
+                _notificationRepo.AddAsync(new Notification
+                {
+                    UserId = notice.UserId,
+                    Title = notice.Text.Title,
+                    Message = notice.Text.Body,
+                    Type = NotificationType.AdminWarning,
+                    ReferenceId = report.Id,
+                    CreatedAt = DateTime.UtcNow,
+                    IsRead = false
+                }));
+            await RunAfterSanctionAsync("push", notice.UserId, () => SendAccountLockedPushAsync(notice));
+        }
+
+        private async Task RunAfterSanctionAsync(string step, Guid reportedUserId, Func<Task> action)
         {
             try
             {
@@ -950,38 +948,28 @@ namespace Cocorra.BLL.Services.SupportService
             }
             catch (Exception ex)
             {
-                // The ban is already committed. Failing now would leave its report open and unaudited.
-                _logger.LogError(ex, "Report ban follow-up step {Step} failed for user {UserId}.", step, reportedUserId);
+                // The ban or suspension is already committed, so the remaining steps must still run.
+                _logger.LogError(ex, "Report sanction follow-up step {Step} failed for user {UserId}.", step, reportedUserId);
             }
         }
 
-        private async Task PersistBanNotificationAsync(Guid reportedUserId, Guid reportId, string preferredLanguage)
+        private async Task SendAccountLockedPushAsync(AccountLockedNotice notice)
         {
-            var banText = NotificationTexts.PermanentBan(preferredLanguage);
-            await _notificationRepo.AddAsync(new Notification
-            {
-                UserId = reportedUserId,
-                Title = banText.Title,
-                Message = banText.Body,
-                Type = NotificationType.AdminWarning,
-                ReferenceId = reportId,
-                CreatedAt = DateTime.UtcNow,
-                IsRead = false
-            });
-        }
+            if (string.IsNullOrEmpty(notice.FcmToken))
+                return;
 
-        private async Task SendBanPushAsync(ReportBanOutcome banOutcome)
-        {
-            if (!string.IsNullOrEmpty(banOutcome.FcmTokenToNotify))
+            // Data-only, per the account_locked contract: empty title and body are
+            // what stop Firebase attaching a Notification object, so the app handles
+            // the redirect to BannedScreen itself instead of the OS showing a pop-up.
+            // lockout_end is how the app tells a 24h mute from a permanent ban now
+            // that there is no body to read it from; the in-app notification is still
+            // persisted, so the wording survives in the notifications list.
+            var data = new Dictionary<string, string>
             {
-                var data = new Dictionary<string, string>
-                {
-                    { "type", "account_locked" },
-                    { "lockout_end", banOutcome.LockoutEnd.UtcDateTime.ToString("O") }
-                };
-                await _pushService.SendPushNotificationAsync(
-                    banOutcome.FcmTokenToNotify, "", "", data);
-            }
+                { "type", "account_locked" },
+                { "lockout_end", notice.LockoutEnd.UtcDateTime.ToString("O") }
+            };
+            await _pushService.SendPushNotificationAsync(notice.FcmToken, "", "", data);
         }
 
         // --- Chat Support Methods ---
