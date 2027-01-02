@@ -42,9 +42,7 @@ namespace Cocorra.DAL.Repository.RoomRepository
         double TotalSpokenSeconds,
         DateTime LastUnmutedAt,
         string? FirstName,
-        string? LastName,
-        string? UserName,
-        string? Email);
+        string? LastName);
 
     public sealed record ExhaustedMutedSpeakerRow(Guid RoomId, Guid UserId);
 

@@ -396,7 +396,7 @@ public class SpeakingTimeLimitService : BackgroundService
         {
             await _hubContext.Clients.Group(speaker.RoomId.ToString()).SendAsync(
                 "MicStatusChanged",
-                ExhaustedSpeakerTurnPayload.MicStatusChanged(speaker.UserId, ResolveDisplayName(speaker)),
+                ExhaustedSpeakerTurnPayload.MicStatusChanged(speaker.UserId, UserDisplayName.ForMembers(speaker.FirstName, speaker.LastName)),
                 CancellationToken.None);
         }
         catch (Exception ex)
@@ -423,14 +423,5 @@ public class SpeakingTimeLimitService : BackgroundService
                 "SpeakingTimeLimitService: failed to track MicDeactivated for user {UserId} in room {RoomId}.",
                 speaker.UserId, speaker.RoomId);
         }
-    }
-
-    private static string ResolveDisplayName(ActiveSpeakerTurnRow speaker)
-    {
-        var fullName = $"{speaker.FirstName} {speaker.LastName}".Trim();
-        if (!string.IsNullOrWhiteSpace(fullName)) return fullName;
-        if (!string.IsNullOrWhiteSpace(speaker.UserName)) return speaker.UserName.Trim();
-        if (!string.IsNullOrWhiteSpace(speaker.Email)) return speaker.Email.Trim();
-        return "User";
     }
 }

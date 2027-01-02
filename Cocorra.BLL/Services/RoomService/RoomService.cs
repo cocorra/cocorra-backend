@@ -99,12 +99,6 @@ public class RoomService : ResponseHandler, IRoomService
 
     private string? BuildFullUrl(string? relativePath) => RoomPresentation.BuildMediaUrl(_baseUrl, relativePath);
 
-    private static string? ResolveDisplayNameOrNull(string? firstName, string? lastName, string? userName, string? email) =>
-        RoomPresentation.ResolveDisplayNameOrNull(firstName, lastName, userName, email);
-
-    private static string ResolveFullName(ApplicationUser? user, string fallback = "Unknown") =>
-        RoomPresentation.ResolveFullName(user, fallback);
-
     private async Task<IReadOnlyDictionary<int, RoomCategoryDefinition>> LoadCategoryLookupAsync() =>
         _roomCategoryRepo is null
             ? RoomCategoryRules.BuiltInLookup
@@ -352,7 +346,7 @@ public class RoomService : ResponseHandler, IRoomService
         if (existingParticipant != null)
         {
             if (existingParticipant.Status == ParticipantStatus.Active)
-                return Success(IssueMediaAccess(room, existingParticipant, ResolveFullName(existingParticipant.User)));
+                return Success(IssueMediaAccess(room, existingParticipant, UserDisplayName.ForMembers(existingParticipant.User)));
 
             if (existingParticipant.Status == ParticipantStatus.Kicked) return BadRequest<JoinRoomResultDto>("You are banned from this room.").WithErrorCode(ErrorCodes.RoomBanned);
 
@@ -387,7 +381,7 @@ public class RoomService : ResponseHandler, IRoomService
                 return await QueueForHostAsync(room, userId, existingParticipant.User);
 
             return Success(
-                IssueMediaAccess(room, existingParticipant, ResolveFullName(existingParticipant.User)),
+                IssueMediaAccess(room, existingParticipant, UserDisplayName.ForMembers(existingParticipant.User)),
                 message: "Rejoined successfully.");
         }
 
@@ -414,7 +408,7 @@ public class RoomService : ResponseHandler, IRoomService
         if (mustWaitForHost)
             return await QueueForHostAsync(room, userId, user);
 
-        return Success(IssueMediaAccess(room, newParticipant, ResolveFullName(user)), message: "Joined successfully.");
+        return Success(IssueMediaAccess(room, newParticipant, UserDisplayName.ForMembers(user)), message: "Joined successfully.");
     }
 
     private const string PrivateRoomRefusal = "This room is private. Join using the invite link.";
@@ -498,7 +492,7 @@ public class RoomService : ResponseHandler, IRoomService
 
         await _mediator.Publish(new UserRequestedToJoinRoomEvent(room.HostId, userId, room.Id)
         {
-            UserName = ResolveFullName(requester, fallback: "User"),
+            UserName = UserDisplayName.ForMembers(requester),
             ProfilePicture = BuildFullUrl(requester?.ProfilePicturePath)
         });
 
@@ -553,7 +547,7 @@ public class RoomService : ResponseHandler, IRoomService
             AuditActions.RoomUserApproved,
             hostId,
             targetUserId,
-            ResolveFullName(approvedUser, targetUserId.ToString()),
+            UserDisplayName.ForStaff(approvedUser, targetUserId.ToString()),
             new { title = room.RoomTitle })
         {
             Category = AuditCategories.Room,
@@ -602,7 +596,7 @@ public class RoomService : ResponseHandler, IRoomService
                 // ignored
             }
         }
-        var hostName = ResolveFullName(hostUser, fallback: "Host");
+        var hostName = UserDisplayName.ForMembers(hostUser);
         var hostProfilePicture = BuildFullUrl(hostUser?.ProfilePicturePath);
 
         // Ensure host is recognized as an active participant on stage
@@ -630,7 +624,7 @@ public class RoomService : ResponseHandler, IRoomService
         }
 
         // Generate a fresh LiveKit token for the requesting user
-        var currentName = ResolveFullName(currentParticipant.User, fallback: "User");
+        var currentName = UserDisplayName.ForMembers(currentParticipant.User);
         var currentCanPublish = room.HostId == currentUserId || currentParticipant.IsOnStage;
         var liveKitToken = _liveKitService.GenerateToken(roomId, currentUserId, currentName, currentCanPublish);
 
@@ -665,7 +659,7 @@ public class RoomService : ResponseHandler, IRoomService
                     ? new StaffParticipantStateDto { Mbti = NormalizeMbti(user?.MBTI) }
                     : new ParticipantStateDto();
                 dto.UserId = p.UserId;
-                dto.Name = ResolveFullName(user, fallback: p.UserId == room.HostId ? "Host" : "User");
+                dto.Name = UserDisplayName.ForMembers(user);
                 dto.ProfilePicture = BuildFullUrl(user?.ProfilePicturePath);
                 dto.IsOnStage = p.UserId == room.HostId || p.IsOnStage;
                 dto.IsMuted = p.UserId == room.HostId ? false : p.IsMuted;
@@ -796,7 +790,7 @@ public class RoomService : ResponseHandler, IRoomService
                 CategoryNameAr = categoryDisplay.CategoryNameAr,
                 CategoryNameEn = categoryDisplay.CategoryNameEn,
                 HostId = room.HostId,
-                HostName = ResolveFullName(room.Host),
+                HostName = UserDisplayName.ForMembers(room.Host),
                 HostProfilePicture = room.Host != null ? BuildFullUrl(room.Host.ProfilePicturePath) : null,
                 RoomImage = BuildFullUrl(room.ImagePath),
                 ListenersCount = room.Status == RoomStatus.Live
@@ -1320,7 +1314,7 @@ public class RoomService : ResponseHandler, IRoomService
             .Select(row => new AdminRoomHostDto
             {
                 HostId = row.HostId,
-                HostName = ResolveDisplayNameOrNull(row.FirstName, row.LastName, row.UserName, row.Email) ?? "Unknown",
+                HostName = UserDisplayName.ForStaff(row.FirstName, row.LastName, row.UserName, row.Email) ?? "Unknown",
                 RoomCount = row.RoomCount
             })
             .OrderBy(h => h.HostName, StringComparer.OrdinalIgnoreCase)
@@ -1353,7 +1347,7 @@ public class RoomService : ResponseHandler, IRoomService
             CategoryNameAr = categoryDisplay.CategoryNameAr,
             CategoryNameEn = categoryDisplay.CategoryNameEn,
             HostId = row.Room.HostId,
-            HostName = ResolveFullName(row.Room.Host),
+            HostName = UserDisplayName.ForStaff(row.Room.Host, fallback: "Unknown"),
             HostProfilePicture = row.Room.Host != null ? BuildFullUrl(row.Room.Host.ProfilePicturePath) : null,
             RoomImage = BuildFullUrl(row.Room.ImagePath),
             ListenersCount = row.ListenersCount,

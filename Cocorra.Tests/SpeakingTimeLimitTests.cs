@@ -27,7 +27,7 @@ using Xunit;
 
 namespace Cocorra.Tests;
 
-public class SpeakingTimeLimitTests : IDisposable
+public partial class SpeakingTimeLimitTests : IDisposable
 {
     private readonly string _dbPath = Path.Combine(Path.GetTempPath(), $"cocorra-speakingtime-{Guid.NewGuid():N}.db");
     private readonly string _connectionString;

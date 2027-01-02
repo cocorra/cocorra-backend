@@ -174,16 +174,6 @@ namespace Cocorra.API.Hubs
             return result;
         }
 
-        private static string ResolveDisplayName(ApplicationUser? user, string fallback = "User")
-        {
-            if (user == null) return fallback;
-            var fullName = $"{user.FirstName} {user.LastName}".Trim();
-            if (!string.IsNullOrWhiteSpace(fullName)) return fullName;
-            if (!string.IsNullOrWhiteSpace(user.UserName)) return user.UserName.Trim();
-            if (!string.IsNullOrWhiteSpace(user.Email)) return user.Email.Trim();
-            return fallback;
-        }
-
         private string? GetActorRoles()
         {
             var roles = Context.User?.FindAll(ClaimTypes.Role)
@@ -454,7 +444,7 @@ namespace Cocorra.API.Hubs
 
             var isHost = room.HostId == userId;
             var isOnStage = isHost || participant.IsOnStage;
-            var displayName = ResolveDisplayName(participant.User, fallback: isHost ? "Host" : "User");
+            var displayName = UserDisplayName.ForMembers(participant.User);
 
             await Clients.Group(roomId).SendAsync("UserJoined", new
             {
@@ -596,7 +586,7 @@ namespace Cocorra.API.Hubs
             await Clients.Group(roomId).SendAsync("HandRaised", new
             {
                 UserId = userId,
-                Name = ResolveDisplayName(participant.User)
+                Name = UserDisplayName.ForMembers(participant.User)
             });
         }
 
@@ -631,7 +621,7 @@ namespace Cocorra.API.Hubs
             await Clients.Group(roomId).SendAsync("HandLowered", new
             {
                 UserId = userId,
-                Name = ResolveDisplayName(participant.User)
+                Name = UserDisplayName.ForMembers(participant.User)
             });
         }
 
@@ -708,14 +698,14 @@ namespace Cocorra.API.Hubs
             {
                 UserId = targetGuid,
                 IsOnStage = true,
-                Name = ResolveDisplayName(participant.User)
+                Name = UserDisplayName.ForMembers(participant.User)
             });
 
             await RecordHostAuditAsync(new AuditEntry(
                 AuditActions.RoomStageApproved,
                 hostId,
                 targetGuid,
-                ResolveDisplayName(participant.User),
+                UserDisplayName.ForStaff(participant.User, fallback: "User"),
                 new { title = room.RoomTitle, viaHandRaise = handWasRaised })
             {
                 EntityId = roomGuid.ToString()
@@ -776,21 +766,21 @@ namespace Cocorra.API.Hubs
             {
                 UserId = targetGuid,
                 IsOnStage = false,
-                Name = ResolveDisplayName(participant.User)
+                Name = UserDisplayName.ForMembers(participant.User)
             });
 
             await Clients.Group(roomId).SendAsync("MicStatusChanged", new
             {
                 UserId = targetGuid,
                 IsMuted = true,
-                Name = ResolveDisplayName(participant.User)
+                Name = UserDisplayName.ForMembers(participant.User)
             });
 
             await RecordHostAuditAsync(new AuditEntry(
                 AuditActions.RoomMovedToAudience,
                 hostId,
                 targetGuid,
-                ResolveDisplayName(participant.User),
+                UserDisplayName.ForStaff(participant.User, fallback: "User"),
                 new { title = room.RoomTitle })
             {
                 EntityId = roomGuid.ToString()
@@ -878,7 +868,7 @@ namespace Cocorra.API.Hubs
                 {
                     UserId = userId,
                     IsMuted = true,
-                    Name = ResolveDisplayName(participant.User),
+                    Name = UserDisplayName.ForMembers(participant.User),
                     RemainingSeconds = Math.Max(0, Math.Round(remainingSeconds))
                 });
                 return;
@@ -893,7 +883,7 @@ namespace Cocorra.API.Hubs
             {
                 UserId = userId,
                 IsMuted = true,
-                Name = ResolveDisplayName(participant.User),
+                Name = UserDisplayName.ForMembers(participant.User),
                 RemainingSeconds = Math.Max(0, Math.Round(remainingSeconds))
             });
         }
@@ -923,7 +913,7 @@ namespace Cocorra.API.Hubs
                     await Clients.Group(roomId).SendAsync(
                         "MicStatusChanged",
                         Services.ExhaustedSpeakerTurnPayload.MicStatusChanged(
-                            userId, ResolveDisplayName(participant.User)));
+                            userId, UserDisplayName.ForMembers(participant.User)));
                 }
             }
 
@@ -970,7 +960,7 @@ namespace Cocorra.API.Hubs
             {
                 UserId = participant.UserId,
                 IsMuted = false,
-                Name = ResolveDisplayName(participant.User),
+                Name = UserDisplayName.ForMembers(participant.User),
                 RemainingSeconds = Math.Max(0, Math.Round(timeState.RemainingSeconds))
             });
         }
@@ -999,7 +989,7 @@ namespace Cocorra.API.Hubs
             {
                 UserId = participant.UserId,
                 IsMuted = false,
-                Name = ResolveDisplayName(participant.User),
+                Name = UserDisplayName.ForMembers(participant.User),
                 RemainingSeconds = Math.Max(0, Math.Round(freshTimeState.RemainingSeconds))
             });
         }
@@ -1021,7 +1011,6 @@ namespace Cocorra.API.Hubs
             if (participant == null || participant.Status != ParticipantStatus.Active || !participant.IsOnStage)
                 return;
 
-            var displayName = ResolveDisplayName(participant.User);
             var storedTotalExtraMinutes = await GrantExtraTimeWithRetryAsync(room, participant, minutes);
             if (!storedTotalExtraMinutes.HasValue)
                 return;
@@ -1043,14 +1032,14 @@ namespace Cocorra.API.Hubs
             {
                 UserId = targetGuid,
                 AddedMinutes = minutes,
-                Name = displayName
+                Name = UserDisplayName.ForMembers(participant.User)
             });
 
             await RecordHostAuditAsync(new AuditEntry(
                 AuditActions.RoomExtraTimeGranted,
                 hostId,
                 targetGuid,
-                displayName,
+                UserDisplayName.ForStaff(participant.User, fallback: "User"),
                 new { title = room.RoomTitle, addedMinutes = minutes, totalExtraMinutes = storedTotalExtraMinutes.Value })
             {
                 EntityId = roomGuid.ToString()
@@ -1196,14 +1185,14 @@ namespace Cocorra.API.Hubs
             await Clients.Group(roomId).SendAsync("UserKicked", new
             {
                 UserId = targetGuid,
-                Name = ResolveDisplayName(participant.User)
+                Name = UserDisplayName.ForMembers(participant.User)
             });
 
             await RecordHostAuditAsync(new AuditEntry(
                 AuditActions.RoomUserKicked,
                 hostId,
                 targetGuid,
-                ResolveDisplayName(participant.User),
+                UserDisplayName.ForStaff(participant.User, fallback: "User"),
                 new { title = room.RoomTitle })
             {
                 EntityId = roomGuid.ToString()
@@ -1264,7 +1253,7 @@ namespace Cocorra.API.Hubs
                 {
                     MessageId = Guid.NewGuid(),
                     SenderId = userId,
-                    SenderName = ChatNameOf(participant),
+                    SenderName = UserDisplayName.ForMembers(participant.User),
                     ProfilePicturePath = participant.User?.ProfilePicturePath ?? "",
                     Content = content.Trim(),
                     Timestamp = DateTime.UtcNow

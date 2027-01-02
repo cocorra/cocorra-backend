@@ -4,23 +4,9 @@ using Cocorra.DAL.Models;
 
 namespace Cocorra.BLL.Services.RoomService;
 
-/// <summary>Display names, media URLs and notification wording shared by the room services.</summary>
+/// <summary>Media URLs and notification wording shared by the room services.</summary>
 internal static class RoomPresentation
 {
-    public static string? ResolveDisplayNameOrNull(string? firstName, string? lastName, string? userName, string? email)
-    {
-        var fullName = $"{firstName} {lastName}".Trim();
-        if (!string.IsNullOrWhiteSpace(fullName)) return fullName;
-        if (!string.IsNullOrWhiteSpace(userName)) return userName.Trim();
-        if (!string.IsNullOrWhiteSpace(email)) return email.Trim();
-        return null;
-    }
-
-    public static string ResolveFullName(ApplicationUser? user, string fallback = "Unknown") =>
-        user == null
-            ? fallback
-            : ResolveDisplayNameOrNull(user.FirstName, user.LastName, user.UserName, user.Email) ?? fallback;
-
     public static Notification JoinApprovedNotification(Room room, Guid approvedUserId, string? recipientLanguage)
     {
         var text = NotificationTexts.JoinApproved(recipientLanguage, room.RoomTitle);
